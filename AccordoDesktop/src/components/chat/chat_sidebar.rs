@@ -37,7 +37,7 @@ pub fn view(state: &State) -> El<'_> {
     let pill = |label: &'static str, filter: Filter| -> El<'_> {
         button(text(label).size(12.5).font(SEMIBOLD))
             .padding([6, 13])
-            .style(theme::pill(state.filter == filter))
+            .style(theme::pill(state.view.filter == filter))
             .on_press(Message::Chat(ChatMsg::Filter(filter)))
             .into()
     };
@@ -55,7 +55,7 @@ pub fn view(state: &State) -> El<'_> {
             }
         }
         let publics = state.visible_rooms(RoomKind::Public);
-        if !publics.is_empty() || state.filter == Filter::All {
+        if !publics.is_empty() || state.view.filter == Filter::All {
             let browse = button(row![icon(icons::compass(), 12, INDIGO_SOFT), text("Browse").size(11).font(BOLD).color(INDIGO_SOFT)].spacing(4).align_y(Alignment::Center))
                 .padding([2, 4])
                 .style(ghost(5.0, rgba(0x6366f1, 0.12)))
@@ -65,7 +65,7 @@ pub fn view(state: &State) -> El<'_> {
                 list = list.push(room_row(state, r));
             }
         }
-        if state.filter != Filter::Dms {
+        if state.view.filter != Filter::Dms {
             let groups = state.visible_rooms(RoomKind::Group);
             list = list.push(section("GROUPS", None));
             if groups.is_empty() {
@@ -75,7 +75,7 @@ pub fn view(state: &State) -> El<'_> {
                 list = list.push(room_row(state, r));
             }
         }
-        if state.filter != Filter::Groups {
+        if state.view.filter != Filter::Groups {
             let dms = state.visible_rooms(RoomKind::Dm);
             list = list.push(section("DIRECT MESSAGES", None));
             if dms.is_empty() {
@@ -102,7 +102,7 @@ pub fn view(state: &State) -> El<'_> {
 }
 
 fn room_row<'a>(state: &'a State, room: &'a ChatRoomItem) -> El<'a> {
-    let selected = state.selected.as_deref() == Some(room.room_key.as_str());
+    let selected = state.view.selected.as_deref() == Some(room.room_key.as_str());
     let unread = state.unread(&room.room_key);
     let has_unread = unread.unread_count > 0;
 

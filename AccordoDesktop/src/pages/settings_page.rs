@@ -32,6 +32,10 @@ pub enum SettingsMsg {
     SystemNotifications(bool),
     Preview(bool),
     OpenKeyBackup(crate::components::key_backup_modal::Mode),
+    /// "Download key file": the chat key into Downloads (handled by the app, which holds it).
+    DownloadKeyFile,
+    /// Where it was written, or why not.
+    KeyFileSaved(Result<String, String>),
     // master password (choosing one: SecretField.tsx; the rest is handled by the app)
     VaultTab(Tab),
     VaultValue(String),
@@ -131,9 +135,6 @@ impl VaultForm {
 /// Per-device preferences and what the cards loaded from the API.
 pub struct State {
     pub how_it_works: bool,
-    pub sounds: bool,
-    pub system_notifications: bool,
-    pub preview: bool,
     pub vault: VaultForm,
     /// None until loaded.
     pub sessions: Option<Vec<DeviceSession>>,
@@ -145,15 +146,15 @@ pub struct State {
     /// The account picture editor, when open: a link or a preset (web: avatarInput).
     pub avatar_edit: Option<String>,
     pub avatar_saving: bool,
+    /// The profile banner, as the server has it (loaded with the page; None: none).
+    pub banner: Option<String>,
+    pub banner_saving: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             how_it_works: false,
-            sounds: true,
-            system_notifications: true,
-            preview: true,
             vault: VaultForm { lock: 2, ..Default::default() },
             sessions: None,
             busy: None,
@@ -162,6 +163,8 @@ impl Default for State {
             webhook_docs: false,
             avatar_edit: None,
             avatar_saving: false,
+            banner: None,
+            banner_saving: false,
         }
     }
 }
@@ -171,9 +174,8 @@ impl Default for State {
 pub fn update(state: &mut State, msg: SettingsMsg) -> Effect {
     match msg {
         SettingsMsg::ToggleHowItWorks => state.how_it_works = !state.how_it_works,
-        SettingsMsg::Sounds(v) => state.sounds = v,
-        SettingsMsg::SystemNotifications(v) => state.system_notifications = v,
-        SettingsMsg::Preview(v) => state.preview = v,
+        // Kept in the app's store (app/settings.rs): they never get here.
+        SettingsMsg::Sounds(_) | SettingsMsg::SystemNotifications(_) | SettingsMsg::Preview(_) => {}
         SettingsMsg::VaultTab(t) => state.vault.switch(t),
         SettingsMsg::VaultValue(v) => {
             let f = &mut state.vault;
@@ -214,7 +216,8 @@ pub const SCROLL_ID: &str = "settings-scroll";
 const MIN_CARD: f32 = 360.0;
 const GAP: f32 = 20.0;
 
-pub fn view<'a>(user: &'a User, limits: Vec<crate::api::auth::AccountLimit>, state: &'a State, key: &'a crate::e2ee::account::ChatKey, vault_status: master_vault::Status) -> El<'a> {
+/// `notify`: Settings → Notifications as the app keeps them (sounds, notifications, message text).
+pub fn view<'a>(user: &'a User, limits: Vec<crate::api::auth::AccountLimit>, state: &'a State, key: &'a crate::e2ee::account::ChatKey, vault_status: master_vault::Status, notify: (bool, bool, bool)) -> El<'a> {
     responsive(move |size| {
         let header = column![
             text("Settings & Preferences").size(24).font(EXTRABOLD).color(Color::WHITE),
@@ -228,11 +231,11 @@ pub fn view<'a>(user: &'a User, limits: Vec<crate::api::auth::AccountLimit>, sta
         let available = size.width - 48.0;
         let columns = (((available + GAP) / (MIN_CARD + GAP)).floor() as usize).clamp(1, 3);
         let mut cards: Vec<El<'a>> = vec![
-            account_profile::view(user, state.avatar_edit.as_deref(), state.avatar_saving, limits.clone()),
+            account_profile::view(user, state.avatar_edit.as_deref(), state.avatar_saving, (state.banner.as_deref(), state.banner_saving), limits.clone()),
             chat_encryption::view(user, state.how_it_works, key),
             api_access::view(user),
             sign_in_security::view(user),
-            notifications::view(state),
+            notifications::view(notify),
             connected_apps::view(),
             master_vault::view(&state.vault, vault_status),
             webhooks::view(state.webhooks.as_ref(), &state.webhook_url, state.webhook_docs),

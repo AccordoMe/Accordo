@@ -170,15 +170,14 @@ pub fn profile_menu<'a>(user: &'a User, server: String, others: Vec<&'a crate::s
     .padding(14)
     .style(popover);
 
-    iced::widget::mouse_area(
+    super::overlay::cover(
         container(opaque(menu))
             .width(Fill)
             .height(Fill)
             .align_x(Horizontal::Right)
             .padding(Padding { top: 50.0, right: 130.0, bottom: 0.0, left: 0.0 }),
+        Message::Session(SessionMsg::ToggleMenu),
     )
-    .on_press(Message::Session(SessionMsg::ToggleMenu))
-    .into()
 }
 
 /// Switch to another account signed in here, or add one.

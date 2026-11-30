@@ -216,3 +216,15 @@ fn invite_tags_match_the_web() {
     let f = fx();
     assert_eq!(super::rooms::invite_tag("s3cret", 7, s(&f["alice"], "pub")), "VKSfepWtqc9aEiSGVAqmWWURXT0tmUs4qWB5cDcHHaU=");
 }
+
+#[test]
+fn key_file_round_trips() {
+    let kp = DeviceKeypair::generate();
+    let text = super::account::key_file("bob", &kp, chrono::Utc::now()).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((s(&v, "app"), s(&v, "type"), s(&v, "version"), s(&v, "username")), ("Accordo", "e2ee_keypair_backup", "1.0", "bob"));
+    // The web's shape: the keys as JWK objects, not strings.
+    assert!(v["public_key"].is_object() && v["private_key"].is_object());
+    let back = super::account::parse_key_file(&text).unwrap();
+    assert!(same_public_key(&back.public_jwk, &kp.public_jwk));
+}

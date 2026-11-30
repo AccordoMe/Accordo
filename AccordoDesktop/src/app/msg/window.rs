@@ -13,10 +13,10 @@ use super::super::*;
 pub enum WindowMsg {
     /// The title bar's buttons (drag, minimize, maximize, close).
     Action(WindowAction),
-    /// The window was closed (the main one quits the app).
+    /// The window was closed (the main one: into the tray, or the app quits).
     Closed(window::Id),
-    /// Another window came in front (the privacy screen, if it's on).
-    Blurred(window::Id),
+    /// A window got the focus (true) or lost it to another one (the privacy screen, if it's on).
+    Focus(window::Id, bool),
     /// A file was dropped on a window: attach it.
     FileDropped(window::Id, std::path::PathBuf),
     /// A key while the privacy screen was up: show the app again.

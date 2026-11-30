@@ -100,7 +100,7 @@ pub fn view<'a>(user: &'a User, how_it_works: bool, key: &'a ChatKey) -> El<'a> 
     body = body
         .push(
             row![
-                action("Download key file", Some(icons::download()), Tone::Accent, Message::NotYet("Downloading the key file"), true),
+                action("Download key file", Some(icons::download()), Tone::Accent, Message::Settings(crate::pages::settings_page::SettingsMsg::DownloadKeyFile), true),
                 action("Load key file", Some(icons::upload()), Tone::Dark, Message::Picker(PickerMsg::Open(Purpose::ChatKeyFile)), true),
             ]
             .spacing(8),

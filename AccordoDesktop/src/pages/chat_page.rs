@@ -56,6 +56,8 @@ pub enum Filter {
 pub enum ChatMsg {
     Filter(Filter),
     OpenRoom(String),
+    /// Open this chat in a window of its own (app/chat_windows.rs; handled by the app).
+    PopOut(String),
     CloseRoom,
     Draft(String),
     Send,
@@ -117,6 +119,8 @@ pub enum ChatMsg {
     MembersLoaded(String, String, Result<MembersPage, ApiError>),
     OpenPinned,
     ClosePinned,
+    /// Room Security: the lock by an encrypted chat's name.
+    Security(crate::components::chat::room_security::SecurityMsg),
     JumpTo(i64),
     /// Searching this chat on this computer (chat_search).
     Search(super::chat_search::SearchMsg),
@@ -228,63 +232,35 @@ pub struct State {
     pub me_id: i64,
     pub rooms: RoomsStore,
     pub unreads: HashMap<String, RoomUnreadInfo>,
+    /// Per room: muted, pinned, archived (with the unread counts; set on the web for now).
+    pub prefs: HashMap<String, chat::RoomPrefs>,
+    /// Messages from others that just came over the socket, for the app to notify about
+    /// (system/notify.rs) — it takes them after each socket event.
+    pub incoming: Vec<crate::system::notify::Incoming>,
+    /// Chats open in windows of their own (kept by the app): what comes in there is read.
+    pub shown_elsewhere: HashSet<String>,
     /// Loaded feeds, by room key (oldest first).
     pub messages: HashMap<String, Vec<ChatMessageItem>>,
     pub loading: HashSet<String>,
-    pub selected: Option<String>,
-    pub filter: Filter,
-    pub draft: String,
-    pub sending: bool,
-    /// The public-room catalog, when open.
-    pub browse: Option<Browse>,
     /// Room keys of this session (from the chat key on this computer).
     pub keys: RoomKeys,
     /// Encrypted rooms whose key isn't available here, and why.
     pub locked: HashMap<String, KeyProblem>,
     /// Sharers whose public key is being looked up.
     looking_up: HashSet<i64>,
-    pub new_chat: Option<new_chat_modal::State>,
-    /// The "Join with a link" window, when open.
-    pub join: Option<crate::components::chat::join_invite::State>,
-    /// The note on a group card's "Ask to join", and a request on its way.
-    pub teaser_note: iced::widget::text_editor::Content,
-    /// The new poll / quiz and random draw windows, and the polls on screen (by message id).
-    pub poll_form: Option<crate::components::chat::poll_card::PollForm>,
-    pub draw_form: Option<crate::components::chat::poll_card::DrawForm>,
     pub polls: HashMap<i64, crate::components::chat::poll_card::PollView>,
-    pub teaser_busy: bool,
     /// The account may create public rooms (a server setting).
     pub can_create_public: bool,
     pub is_admin: bool,
     /// Which money sections are on (the + menu shows only those); kept in step by the app.
     pub modules: crate::modules::Modules,
-    pub manage: Option<manage_room::State>,
     /// Members of a room who joined without a provable admission: they wait for an approval.
     pub pending_admissions: HashMap<String, Vec<i64>>,
     /// Rooms whose key is being shared right now.
     pub healing: HashSet<String>,
     /// Things done, to show as toasts (drained by the app).
     pub notices: Vec<String>,
-    /// The open message menu (right-click or reaction picker).
-    pub menu: Option<(i64, MenuKind)>,
-    /// The message being answered.
-    pub reply_to: Option<ChatMessageItem>,
-    /// The message being changed (its text is in the draft) and the draft from before.
-    pub editing: Option<i64>,
-    pub saved_draft: String,
-    pub thread: Option<Thread>,
-    pub members_open: bool,
-    pub member_search: String,
-    pub member_menu: Option<i64>,
-    /// Big rooms: members from the server, page by page.
-    pub members_paged: Option<Paged>,
-    pub pinned_open: bool,
-    /// The search panel, open for one chat, and what's been read for searching (memory only).
-    pub search: Option<super::chat_search::Search>,
     pub search_index: super::chat_search::Indexes,
-    /// A message just jumped to (highlighted for a moment).
-    pub flash: Option<i64>,
-    pub profile: Option<user_profile::State>,
     pub media: crate::media::Cache,
     clock_start: std::time::Instant,
     /// The voice message / video note playing now (dropping it stops it).
@@ -301,16 +277,8 @@ pub struct State {
     pub clock: u64,
     /// Something animated is on screen (the clock ticks).
     pub animating: bool,
-    pub pending_file: Option<crate::media::PendingFile>,
-    /// A cheque / invoice picked in the attach window, sent as a card with the next message.
-    pub pending_finance: Option<(crate::components::chat::attach_picker::FinanceKind, Value)>,
-    pub attaching: bool,
-    pub panel: Option<Panel>,
-    /// A picture shown full size (its message).
-    pub lightbox: Option<i64>,
     /// Relative times or countdowns are on screen (the clock ticks each second).
     pub live_times: bool,
-    pub emoji_ui: crate::components::chat::emoji_picker::EmojiUi,
     /// Cheque cards, by cheque id.
     pub cheques: HashMap<String, crate::components::chat::cheque_card::ChequeView>,
     /// Invoice cards: the server's copy and the payments, per invoice id.
@@ -326,6 +294,155 @@ pub struct State {
     /// Privacy (app settings): veil messages until hovered, hide the previews in the list.
     pub blur_messages: bool,
     pub blur_previews: bool,
+    /// What the main window shows of the chat (the open chat, the draft, menus, panels); a chat
+    /// in a window of its own has its own (app/chat_windows.rs swaps it in to handle its messages).
+    pub view: ChatView,
+}
+
+/// What one window shows of the chat: the open chat and everything about it on screen — the
+/// draft, a reply or an edit, the menus, the side panels and windows over it. The main window has
+/// one (`State::view`); a chat opened in a window of its own has another. The data — rooms,
+/// messages, keys, unread counts — is the State's, shared by every window.
+pub struct ChatView {
+    /// Its widgets' ids (see ViewIds).
+    pub ids: ViewIds,
+    pub selected: Option<String>,
+    pub filter: Filter,
+    pub draft: String,
+    pub sending: bool,
+    /// The public-room catalog, when open.
+    pub browse: Option<Browse>,
+    pub new_chat: Option<new_chat_modal::State>,
+    /// The "Join with a link" window, when open.
+    pub join: Option<crate::components::chat::join_invite::State>,
+    /// The note on a group card's "Ask to join", and a request on its way.
+    pub teaser_note: iced::widget::text_editor::Content,
+    /// The new poll / quiz and random draw windows, and the polls on screen (by message id).
+    pub poll_form: Option<crate::components::chat::poll_card::PollForm>,
+    pub draw_form: Option<crate::components::chat::poll_card::DrawForm>,
+    pub teaser_busy: bool,
+    pub manage: Option<manage_room::State>,
+    /// The open message menu (right-click or reaction picker).
+    pub menu: Option<(i64, MenuKind)>,
+    /// The message being answered.
+    pub reply_to: Option<ChatMessageItem>,
+    /// The message being changed (its text is in the draft) and the draft from before.
+    pub editing: Option<i64>,
+    pub saved_draft: String,
+    pub thread: Option<Thread>,
+    pub members_open: bool,
+    pub member_search: String,
+    pub member_menu: Option<i64>,
+    /// Big rooms: members from the server, page by page.
+    pub members_paged: Option<Paged>,
+    pub pinned_open: bool,
+    /// The Room Security window, for one chat.
+    pub security: Option<crate::components::chat::room_security::State>,
+    /// The search panel, open for one chat, and what's been read for searching (memory only).
+    pub search: Option<super::chat_search::Search>,
+    /// A message just jumped to (highlighted for a moment).
+    pub flash: Option<i64>,
+    pub profile: Option<user_profile::State>,
+    pub pending_file: Option<crate::media::PendingFile>,
+    /// A cheque / invoice picked in the attach window, sent as a card with the next message.
+    pub pending_finance: Option<(crate::components::chat::attach_picker::FinanceKind, Value)>,
+    pub attaching: bool,
+    pub panel: Option<Panel>,
+    /// A picture shown full size (its message).
+    pub lightbox: Option<i64>,
+    pub emoji_ui: crate::components::chat::emoji_picker::EmojiUi,
+}
+
+/// The ids of a window's chat widgets. iced runs a widget operation (focus, scroll to) in every
+/// window, so two feeds under one id would both move: the main window keeps the constants, a
+/// chat window gets its own (`ViewIds::window`).
+#[derive(Debug, Clone)]
+pub struct ViewIds {
+    pub feed: iced::widget::Id,
+    pub jump: iced::widget::Id,
+    pub composer: iced::widget::Id,
+    pub thread_input: iced::widget::Id,
+    pub search_input: iced::widget::Id,
+    pub gif_search: iced::widget::Id,
+    pub emoji_search: iced::widget::Id,
+}
+
+impl ViewIds {
+    pub fn main() -> Self {
+        use iced::widget::Id;
+        Self {
+            feed: Id::from(FEED),
+            jump: Id::from(message_list::JUMP_TARGET),
+            composer: Id::from(COMPOSER),
+            thread_input: Id::from(crate::components::chat::thread_panel::THREAD_INPUT),
+            search_input: Id::from(super::chat_search::SEARCH_INPUT),
+            gif_search: Id::from(crate::components::chat::media_picker::GIF_SEARCH),
+            emoji_search: Id::from(crate::components::chat::emoji_picker::EMOJI_SEARCH),
+        }
+    }
+
+    /// A chat window's: the same names, with its number.
+    pub fn window(n: u64) -> Self {
+        let id = |name: &str| iced::widget::Id::from(format!("{name}-w{n}"));
+        Self {
+            feed: id(FEED),
+            jump: id(message_list::JUMP_TARGET),
+            composer: id(COMPOSER),
+            thread_input: id(crate::components::chat::thread_panel::THREAD_INPUT),
+            search_input: id(super::chat_search::SEARCH_INPUT),
+            gif_search: id(crate::components::chat::media_picker::GIF_SEARCH),
+            emoji_search: id(crate::components::chat::emoji_picker::EMOJI_SEARCH),
+        }
+    }
+}
+
+impl ChatView {
+    /// A chat window's view: this chat open, the window's own ids.
+    pub fn window(n: u64, room_key: String) -> Self {
+        let ids = ViewIds::window(n);
+        let emoji_ui = crate::components::chat::emoji_picker::EmojiUi { search_id: ids.emoji_search.clone(), ..Default::default() };
+        Self { selected: Some(room_key), ids, emoji_ui, ..Self::default() }
+    }
+}
+
+impl Default for ChatView {
+    fn default() -> Self {
+        Self {
+            ids: ViewIds::main(),
+            selected: None,
+            filter: Filter::All,
+            draft: String::new(),
+            sending: false,
+            browse: None,
+            new_chat: None,
+            join: None,
+            teaser_note: Default::default(),
+            poll_form: None,
+            draw_form: None,
+            teaser_busy: false,
+            manage: None,
+            menu: None,
+            reply_to: None,
+            editing: None,
+            saved_draft: String::new(),
+            thread: None,
+            members_open: false,
+            member_search: String::new(),
+            member_menu: None,
+            members_paged: None,
+            pinned_open: false,
+            security: None,
+            search: None,
+            flash: None,
+            profile: None,
+            pending_file: None,
+            pending_finance: None,
+            attaching: false,
+            panel: None,
+            lightbox: None,
+            emoji_ui: Default::default(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -344,44 +461,22 @@ impl State {
             me_id,
             rooms: RoomsStore::default(),
             unreads: HashMap::new(),
+            prefs: HashMap::new(),
+            incoming: Vec::new(),
+            shown_elsewhere: HashSet::new(),
             messages: HashMap::new(),
             loading: HashSet::new(),
-            selected: None,
-            filter: Filter::All,
-            draft: String::new(),
-            sending: false,
-            browse: None,
             keys: RoomKeys::new(me_id, account),
             locked: HashMap::new(),
             looking_up: HashSet::new(),
-            new_chat: None,
-            join: None,
-            teaser_note: Default::default(),
-            poll_form: None,
-            draw_form: None,
             polls: HashMap::new(),
-            teaser_busy: false,
             can_create_public: false,
             is_admin: false,
             modules: crate::modules::Modules::default(),
-            manage: None,
             pending_admissions: HashMap::new(),
             healing: HashSet::new(),
             notices: Vec::new(),
-            menu: None,
-            reply_to: None,
-            editing: None,
-            saved_draft: String::new(),
-            thread: None,
-            members_open: false,
-            member_search: String::new(),
-            member_menu: None,
-            members_paged: None,
-            pinned_open: false,
-            search: None,
             search_index: Default::default(),
-            flash: None,
-            profile: None,
             media: crate::media::Cache::default(),
             clock_start: std::time::Instant::now(),
             typing: HashMap::new(),
@@ -391,13 +486,7 @@ impl State {
             presence: HashMap::new(),
             clock: 0,
             animating: false,
-            pending_file: None,
-            pending_finance: None,
-            attaching: false,
-            panel: None,
-            lightbox: None,
             live_times: false,
-            emoji_ui: Default::default(),
             cheques: HashMap::new(),
             invoices: HashMap::new(),
             me_name: String::new(),
@@ -406,6 +495,7 @@ impl State {
             my_wallets: Vec::new(),
             blur_messages: false,
             blur_previews: false,
+            view: ChatView::default(),
         }
     }
 
@@ -420,7 +510,7 @@ impl State {
     }
 
     pub fn selected_room(&self) -> Option<&ChatRoomItem> {
-        self.selected.as_deref().and_then(|k| self.rooms.get(k))
+        self.view.selected.as_deref().and_then(|k| self.rooms.get(k))
     }
 
     /// Rooms of `kind` shown under the current filter, newest activity first.
@@ -430,7 +520,7 @@ impl State {
             .rooms
             .iter()
             .filter(|r| display::kind(r) == kind)
-            .filter(|r| match self.filter {
+            .filter(|r| match self.view.filter {
                 Filter::All => true,
                 Filter::Unread => self.unread(&r.room_key).unread_count > 0,
                 Filter::Dms => kind == RoomKind::Dm,
@@ -457,6 +547,108 @@ fn msg(m: ChatMsg) -> Message {
 
 /// The keys of an encrypted room (current first), or None — then `state.locked` says why.
 /// Public rooms: None, nothing to open.
+/// The Room Security window's messages (components/chat/room_security.rs).
+fn security(state: &mut State, m: crate::components::chat::room_security::SecurityMsg, api: &Api) -> (Task<Message>, Option<String>) {
+    use crate::components::chat::room_security::{SecurityMsg, State as Security};
+    if let SecurityMsg::Open = m {
+        state.view.security = state.view.selected.clone().filter(|k| state.rooms.get(k).is_some_and(display::is_encrypted_room)).map(Security::new);
+        return (Task::none(), None);
+    }
+    let Some(key) = state.view.security.as_ref().map(|s| s.room_key.clone()) else { return (Task::none(), None) };
+    let Some(room) = state.rooms.get(&key).cloned() else {
+        state.view.security = None;
+        return (Task::none(), None);
+    };
+    let key_of = |id: i64| room.allowed_users.iter().find(|u| u.id == id).and_then(|u| u.e2ee_public_key.clone()).filter(|k| !k.is_empty());
+    match m {
+        SecurityMsg::Open => {}
+        SecurityMsg::Close => state.view.security = None,
+        SecurityMsg::Fingerprint(id) => {
+            if let Some(s) = state.view.security.as_mut() {
+                s.toggle(id);
+            }
+        }
+        SecurityMsg::AcceptKey(id) => {
+            let Some(public) = key_of(id) else { return (Task::none(), None) };
+            state.keys.accept_key(id, &public);
+            tracing::info!("e2ee: accepted the new key of user {id}");
+            state.notices.push("New key accepted".into());
+            // Members waiting on that key (in this chat and others) may be handed the room key now.
+            return (room_admin::heal(state, api, &key), None);
+        }
+        SecurityMsg::Verify(id, on) => state.keys.set_verified(id, on),
+        SecurityMsg::Approve(id) => return (room_admin::authorize(state, api, &key, vec![id], true), None),
+        SecurityMsg::CopyLink => {
+            // The chat in the web app (roomPath): only what a path can't hold is escaped.
+            let path: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.~:".contains(c) { c.to_string() } else { c.to_string().bytes().map(|b| format!("%{b:02X}")).collect() }).collect();
+            let link = format!("{}/chat/{path}", crate::api::client::normalize_base(api.base()));
+            state.view.security = None;
+            return (Task::done(Message::CopyText(link, "Room link copied")), None);
+        }
+        SecurityMsg::Rotate => {
+            if let Some(s) = state.view.security.as_mut() {
+                s.ask_rotate(true);
+            }
+        }
+        SecurityMsg::ConfirmRotate(go) => {
+            if let Some(s) = state.view.security.as_mut() {
+                s.ask_rotate(false);
+            }
+            if go {
+                return room_admin::rotate(state, api, &key, false);
+            }
+        }
+    }
+    (Task::none(), None)
+}
+
+/// A message from someone else that just came, for a notification: who sent it, and what it says
+/// here (decrypted already) or, without text, what it is.
+fn incoming_of(m: &ChatMessageItem) -> crate::system::notify::Incoming {
+    let (body, placeholder) = display::message_text(m);
+    let fallback = if display::looks_encrypted(&m.content) {
+        "Encrypted message"
+    } else {
+        match m.message_type.as_str() {
+            "image" => "📷 Photo",
+            "file" => "📎 File",
+            "video" => "📹 Video message",
+            "audio" => "🎙️ Voice message",
+            "gif" => "GIF",
+            "sticker" => "Sticker",
+            "cheque" => "🎁 Cheque",
+            "transfer" => "💸 Transfer",
+            "invoice" => "🧾 Invoice",
+            "poll" => "📊 Poll",
+            "campaign" => "Campaign",
+            "drop" => "Token drop",
+            "random_draw" => "🎲 Random draw",
+            _ => "New message",
+        }
+    };
+    crate::system::notify::Incoming {
+        room_key: m.room_id.clone(),
+        sender: m.sender_display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| m.sender_username.clone()),
+        text: if placeholder { String::new() } else { crate::components::chat::timestamp::to_plain(&body) },
+        fallback: fallback.to_string(),
+    }
+}
+
+/// How many messages wait unread, for the tray (the web's badge): every one in a private chat
+/// that isn't muted; in a muted chat or a public room, only those mentioning me.
+pub fn unread_total(state: &State) -> u64 {
+    state
+        .unreads
+        .iter()
+        .map(|(key, u)| {
+            let public = state.rooms.get(key).is_some_and(|r| r.chat_type == "public");
+            let muted = state.prefs.get(key).and_then(|p| p.muted) == Some(true);
+            if public || muted { u.mention_count } else { u.unread_count.max(u.mention_count) }
+        })
+        .map(|n| n.max(0) as u64)
+        .sum()
+}
+
 pub fn room_keys(state: &mut State, room_key: &str) -> Option<Vec<String>> {
     let room = state.rooms.get(room_key)?;
     if !display::is_encrypted_room(room) {
@@ -508,16 +700,16 @@ fn open_previews(state: &mut State) {
 /// The member list of a big room, from the server (a small room's list is on the room).
 fn load_members(state: &mut State, api: &Api, offset: i64) -> Task<Message> {
     let Some(room) = state.selected_room() else { return Task::none() };
-    if !state.members_open || !members_sidebar::is_paged(room) {
-        state.members_paged = None;
+    if !state.view.members_open || !members_sidebar::is_paged(room) {
+        state.view.members_paged = None;
         return Task::none();
     }
     let key = room.room_key.clone();
-    let query = state.member_search.trim().to_string();
-    let same = state.members_paged.as_ref().is_some_and(|p| p.room_key == key && p.query == query);
+    let query = state.view.member_search.trim().to_string();
+    let same = state.view.members_paged.as_ref().is_some_and(|p| p.room_key == key && p.query == query);
     if !same || offset == 0 {
-        state.members_paged = Some(Paged { room_key: key.clone(), query: query.clone(), members: Vec::new(), total: room.member_count.unwrap_or(0), loading: true });
-    } else if let Some(p) = state.members_paged.as_mut() {
+        state.view.members_paged = Some(Paged { room_key: key.clone(), query: query.clone(), members: Vec::new(), total: room.member_count.unwrap_or(0), loading: true });
+    } else if let Some(p) = state.view.members_paged.as_mut() {
         p.loading = true;
     }
     let (k, q) = (key.clone(), query.clone());
@@ -526,7 +718,7 @@ fn load_members(state: &mut State, api: &Api, offset: i64) -> Task<Message> {
 
 /// Reads a room's messages again (its key just arrived).
 pub fn reload_messages(state: &mut State, api: &Api, room_key: &str) -> Task<Message> {
-    if state.messages.remove(room_key).is_some() || state.selected.as_deref() == Some(room_key) {
+    if state.messages.remove(room_key).is_some() || state.view.selected.as_deref() == Some(room_key) {
         return load_messages(state, api, room_key);
     }
     Task::none()
@@ -537,7 +729,7 @@ pub fn set_device_key(state: &mut State, keypair: Option<DeviceKeypair>, api: &A
     state.keys.set_keypair(keypair);
     state.locked.clear();
     state.looking_up.clear();
-    let open = state.selected.clone();
+    let open = state.view.selected.clone();
     state.messages.clear();
     let mut tasks = vec![load(state, api)];
     if let Some(key) = open {
@@ -553,17 +745,17 @@ fn preview_of(m: &ChatMessageItem) -> String {
 
 /// Seals and sends the draft (sealed with the room key in encrypted rooms — never plaintext there).
 fn send(state: &mut State, api: &Api) -> Result<Task<Message>, String> {
-    if let Some(id) = state.editing {
+    if let Some(id) = state.view.editing {
         return chat_actions::save_edit(state, api, id);
     }
-    let mut text = state.draft.trim().to_string();
+    let mut text = state.view.draft.trim().to_string();
     let Some(room) = state.selected_room() else { return Ok(Task::none()) };
-    if (text.is_empty() && state.pending_file.is_none() && state.pending_finance.is_none()) || state.sending || state.attaching {
+    if (text.is_empty() && state.view.pending_file.is_none() && state.view.pending_finance.is_none()) || state.view.sending || state.view.attaching {
         return Ok(Task::none());
     }
     // A card alone still says what it is (handleSend's defaultText).
     if text.is_empty() {
-        if let Some((kind, v)) = &state.pending_finance {
+        if let Some((kind, v)) = &state.view.pending_finance {
             text = kind.default_text(v);
         }
     }
@@ -581,7 +773,7 @@ fn send(state: &mut State, api: &Api) -> Result<Task<Message>, String> {
         Some(f) => Some(f),
         None => chat_media::finance_payload(state, &room_id)?,
     };
-    state.sending = true;
+    state.view.sending = true;
     let (kind, attachment_data) = match file {
         Some((kind, data)) => (kind, Some(data)),
         None => ("text".to_string(), None),
@@ -624,7 +816,7 @@ fn recording_data(rec: &crate::recorder::Recording) -> Value {
 /// Sends a finished recording as the web does — an `audio` / `video` message with the file in it,
 /// the caption sealed in private rooms (so the feed and other clients say what it is).
 fn send_recording(state: &mut State, api: &Api, rec: crate::recorder::Recording) -> Result<Task<Message>, String> {
-    let Some(room_key) = state.selected.clone().filter(|k| state.rooms.get(k).is_some()) else {
+    let Some(room_key) = state.view.selected.clone().filter(|k| state.rooms.get(k).is_some()) else {
         return Err("That conversation was closed — the recording is gone".into());
     };
     let note = rec.kind == crate::recorder::Kind::Note;
@@ -647,7 +839,7 @@ fn send_recording(state: &mut State, api: &Api, rec: crate::recorder::Recording)
         reply_to_data,
         ..Default::default()
     };
-    state.sending = true;
+    state.view.sending = true;
     Ok(Task::perform(chat::send_message(api.clone(), body), |r| msg(ChatMsg::Sent(r.map(Box::new)))))
 }
 
@@ -685,7 +877,7 @@ async fn create_private(api: Api, group: bool, request: CreateRoom, room_aes_key
 
 fn submit_new_chat(state: &mut State, api: &Api) -> Task<Message> {
     let has_key = state.keys.has_device_key();
-    let Some(form) = state.new_chat.as_mut() else { return Task::none() };
+    let Some(form) = state.view.new_chat.as_mut() else { return Task::none() };
     if form.busy {
         return Task::none();
     }
@@ -715,10 +907,6 @@ fn submit_new_chat(state: &mut State, api: &Api) -> Task<Message> {
                 }
                 vec![target]
             } else {
-                if !form.max_members.is_empty() && !matches!(form.max_members.parse::<i64>(), Ok(2..=500)) {
-                    form.error = Some("Max members: between 2 and 500, or empty for unlimited".into());
-                    return Task::none();
-                }
                 form.member_usernames()
             };
             form.busy = true;
@@ -730,7 +918,7 @@ fn submit_new_chat(state: &mut State, api: &Api) -> Task<Message> {
 /// The members' profiles are in: make the room key, wrap it for everyone we trust, create.
 fn create_with_profiles(state: &mut State, api: &Api, profiles: Vec<UserInfo>) -> Task<Message> {
     let Some(my_key) = state.keys.public_key().map(str::to_string) else { return Task::none() };
-    let Some(form) = state.new_chat.as_ref() else { return Task::none() };
+    let Some(form) = state.view.new_chat.as_ref() else { return Task::none() };
     let room_aes_key = generate_room_key();
     let mut members = vec![(state.me_id, my_key)];
     members.extend(rooms::members_with_keys(&profiles).into_iter().filter(|(id, _)| *id != state.me_id));
@@ -750,7 +938,6 @@ fn create_with_profiles(state: &mut State, api: &Api, profiles: Vec<UserInfo>) -
             title,
             topic: Some(form.topic.trim().to_string()).filter(|t| !t.is_empty()),
             allowed_usernames: (!usernames.is_empty()).then_some(usernames),
-            max_members: form.max_members.parse().ok(),
             settings: Some(settings),
             key_envelopes: Some(envelopes),
             ..Default::default()
@@ -775,16 +962,16 @@ fn join_invite_update(state: &mut State, j: crate::components::chat::join_invite
     use crate::components::chat::join_invite::{self as ji, JoinMsg};
     let jm = |j: JoinMsg| msg(ChatMsg::JoinInvite(j));
     match j {
-        JoinMsg::Open => state.join = Some(ji::State::default()),
-        JoinMsg::Close => state.join = None,
+        JoinMsg::Open => state.view.join = Some(ji::State::default()),
+        JoinMsg::Close => state.view.join = None,
         JoinMsg::Link(v) => {
-            if let Some(w) = state.join.as_mut() {
+            if let Some(w) = state.view.join.as_mut() {
                 w.link = v;
                 w.error = None;
             }
         }
         JoinMsg::Join => {
-            let Some(w) = state.join.as_mut().filter(|w| !w.busy) else { return (Task::none(), None) };
+            let Some(w) = state.view.join.as_mut().filter(|w| !w.busy) else { return (Task::none(), None) };
             let Some(inv) = ji::parse(&w.link) else { return (Task::none(), None) };
             w.busy = true;
             w.error = None;
@@ -795,21 +982,21 @@ fn join_invite_update(state: &mut State, j: crate::components::chat::join_invite
         }
         JoinMsg::Joined(Ok(room)) => {
             if room.status.as_deref() == Some("pending") {
-                if let Some(w) = state.join.as_mut() {
+                if let Some(w) = state.view.join.as_mut() {
                     w.busy = false;
                     w.requested = Some(ji::Requested { room_key: room.room_key.clone(), title: Some(room.title.clone()).filter(|t| !t.is_empty()), note: Default::default(), note_sent: false });
                 }
                 return (Task::none(), None);
             }
-            state.join = None;
+            state.view.join = None;
             state.notices.push(format!("Joined \"{}\"!", room.title));
             let key = room.room_key.clone();
-            state.selected = Some(key.clone());
+            state.view.selected = Some(key.clone());
             state.messages.remove(&key);
             return (Task::batch([load(state, api), load_messages(state, api, &key)]), None);
         }
         JoinMsg::Joined(Err(e)) => {
-            if let Some(w) = state.join.as_mut() {
+            if let Some(w) = state.view.join.as_mut() {
                 w.busy = false;
                 let mut text = e.message;
                 // A link from another server: its code means nothing here.
@@ -822,12 +1009,12 @@ fn join_invite_update(state: &mut State, j: crate::components::chat::join_invite
             }
         }
         JoinMsg::Note(a) => {
-            if let Some(r) = state.join.as_mut().and_then(|w| w.requested.as_mut()) {
+            if let Some(r) = state.view.join.as_mut().and_then(|w| w.requested.as_mut()) {
                 r.note.perform(a);
             }
         }
         JoinMsg::SendNote => {
-            let Some(w) = state.join.as_mut().filter(|w| !w.busy) else { return (Task::none(), None) };
+            let Some(w) = state.view.join.as_mut().filter(|w| !w.busy) else { return (Task::none(), None) };
             let Some(r) = w.requested.as_ref().filter(|r| !r.note_sent) else { return (Task::none(), None) };
             let note: String = r.note.text().trim().chars().take(ji::NOTE_MAX).collect();
             if note.is_empty() {
@@ -839,7 +1026,7 @@ fn join_invite_update(state: &mut State, j: crate::components::chat::join_invite
             return (Task::perform(chat::add_join_request_note(api.clone(), key, note), move |r| jm(JoinMsg::Noted(r.map(|_| ()).map_err(|e| e.message)))), None);
         }
         JoinMsg::Noted(r) => {
-            if let Some(w) = state.join.as_mut() {
+            if let Some(w) = state.view.join.as_mut() {
                 w.busy = false;
                 match r {
                     Ok(()) => {
@@ -853,18 +1040,18 @@ fn join_invite_update(state: &mut State, j: crate::components::chat::join_invite
             }
         }
         JoinMsg::Withdraw => {
-            let Some(w) = state.join.as_mut().filter(|w| !w.busy) else { return (Task::none(), None) };
+            let Some(w) = state.view.join.as_mut().filter(|w| !w.busy) else { return (Task::none(), None) };
             let Some(key) = w.requested.as_ref().map(|r| r.room_key.clone()) else { return (Task::none(), None) };
             w.busy = true;
             w.error = None;
             return (Task::perform(chat::withdraw_join_request(api.clone(), key), move |r| jm(JoinMsg::Withdrawn(r.map(|_| ()).map_err(|e| e.message)))), None);
         }
         JoinMsg::Withdrawn(Ok(())) => {
-            state.join = None;
+            state.view.join = None;
             state.notices.push("Request withdrawn".into());
         }
         JoinMsg::Withdrawn(Err(e)) => {
-            if let Some(w) = state.join.as_mut() {
+            if let Some(w) = state.view.join.as_mut() {
                 w.busy = false;
                 w.error = Some(e);
             }
@@ -881,7 +1068,7 @@ const TYPING_SHOWN: std::time::Duration = std::time::Duration::from_millis(3500)
 /// Tells the open room we're typing (useChatMessages.notifyTyping). The server sends it to the
 /// room's people only (app/room_events).
 fn say_typing(state: &mut State) {
-    let Some(room) = state.selected.clone() else { return };
+    let Some(room) = state.view.selected.clone() else { return };
     if state.typing_sent.is_some_and(|t| t.elapsed() < TYPING_EVERY) {
         return;
     }
@@ -907,10 +1094,10 @@ fn apply_presence(state: &mut State) {
     for r in state.rooms.rooms.iter_mut() {
         r.allowed_users.iter_mut().for_each(fix);
     }
-    if let Some(p) = state.members_paged.as_mut() {
+    if let Some(p) = state.view.members_paged.as_mut() {
         p.members.iter_mut().for_each(fix);
     }
-    if let Some(p) = state.profile.as_mut() {
+    if let Some(p) = state.view.profile.as_mut() {
         fix(&mut p.user);
     }
 }
@@ -971,24 +1158,25 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
     let mut error = None;
     let task = match message {
         ChatMsg::Filter(filter) => {
-            state.filter = filter;
+            state.view.filter = filter;
             Task::none()
         }
         ChatMsg::OpenRoom(key) => {
-            if state.selected.as_deref() != Some(key.as_str()) {
-                state.member_menu = None;
-                state.members_paged = None;
-                state.member_search.clear();
-                state.pinned_open = false;
-                state.search = None;
-                state.thread = None;
-                state.menu = None;
-                state.reply_to = None;
+            if state.view.selected.as_deref() != Some(key.as_str()) {
+                state.view.member_menu = None;
+                state.view.members_paged = None;
+                state.view.member_search.clear();
+                state.view.pinned_open = false;
+                state.view.security = None;
+                state.view.search = None;
+                state.view.thread = None;
+                state.view.menu = None;
+                state.view.reply_to = None;
                 chat_actions::cancel_edit(state);
                 // A recording belongs to the chat it was started in: don't send it elsewhere.
                 cancel_recording(state);
             }
-            state.selected = Some(key.clone());
+            state.view.selected = Some(key.clone());
             if state.rooms.get(&key).is_some_and(display::is_teaser) {
                 return (Task::none(), None);
             }
@@ -996,19 +1184,19 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             let lookup = look_up_sharer(state, api, &key);
             let heal = room_admin::heal(state, api, &key);
             let fetch = if state.messages.contains_key(&key) { mark_read(state, api, &key) } else { load_messages(state, api, &key) };
-            Task::batch([fetch, lookup, heal, iced::widget::operation::focus(COMPOSER)])
+            Task::batch([fetch, lookup, heal, iced::widget::operation::focus(state.view.ids.composer.clone())])
         }
         ChatMsg::CloseRoom => {
             cancel_recording(state);
-            state.search = None;
-            state.selected = None;
+            state.view.search = None;
+            state.view.selected = None;
             Task::none()
         }
         ChatMsg::Draft(text) => {
             if !text.trim().is_empty() {
                 say_typing(state);
             }
-            state.draft = text;
+            state.view.draft = text;
             Task::none()
         }
         ChatMsg::Play(id) => {
@@ -1075,7 +1263,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                 return (Task::none(), Some("Recording needs GStreamer here (install gstreamer1.0-tools and its plugins)".into()));
             };
             let file = crate::recorder::temp_file();
-            state.panel = None;
+            state.view.panel = None;
             let (task, handle) = Task::run(crate::recorder::record(gst, kind, file.clone()), move |e| msg(ChatMsg::Recording(e))).abortable();
             state.recording = Some(Recording { kind, started: std::time::Instant::now(), level: 10.0, bars: Vec::new(), frame: None, file, _stop: handle.abort_on_drop() });
             return (task, None);
@@ -1135,14 +1323,14 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             })
         }
         ChatMsg::Sent(result) => {
-            state.sending = false;
+            state.view.sending = false;
             super::chat_polls::on_sent(state, result.is_ok());
             match result {
                 Ok(m) => {
                     let keys = room_keys(state, &m.room_id);
                     let m = rooms::open_message(*m, keys.as_deref());
-                    state.draft.clear();
-                    state.reply_to = None;
+                    state.view.draft.clear();
+                    state.view.reply_to = None;
                     chat_media::clear_attachment(state);
                     let key = m.room_id.clone();
                     state.rooms.update_room(&key, |r| {
@@ -1150,7 +1338,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                         r.last_timestamp = Some(m.created_at.clone());
                     });
                     state.push_message(m);
-                    iced::widget::operation::focus(COMPOSER)
+                    iced::widget::operation::focus(state.view.ids.composer.clone())
                 }
                 Err(e) => {
                     error = Some(format!("Couldn't send: {}", e.message));
@@ -1159,7 +1347,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             }
         }
         ChatMsg::Join(key) => {
-            if let Some(b) = state.browse.as_mut() {
+            if let Some(b) = state.view.browse.as_mut() {
                 b.joining = Some(key.clone());
             }
             let k = key.clone();
@@ -1167,13 +1355,13 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
         }
         // Joined: into the room, with the list reloaded (it's in the sidebar now).
         ChatMsg::Joined(key, Ok(_)) => {
-            state.browse = None;
-            state.selected = Some(key.clone());
+            state.view.browse = None;
+            state.view.selected = Some(key.clone());
             state.messages.remove(&key);
             Task::batch([load(state, api), load_messages(state, api, &key)])
         }
         ChatMsg::Joined(_, Err(e)) => {
-            if let Some(b) = state.browse.as_mut() {
+            if let Some(b) = state.view.browse.as_mut() {
                 b.joining = None;
             }
             error = Some(format!("Couldn't join: {}", e.message));
@@ -1187,22 +1375,22 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
         ChatMsg::Teaser(t) => {
             use crate::components::chat::group_teaser::TeaserMsg;
             match t {
-                TeaserMsg::Note(a) => state.teaser_note.perform(a),
-                TeaserMsg::Ask(key) if !state.teaser_busy => {
-                    state.teaser_busy = true;
-                    let note: String = state.teaser_note.text().trim().chars().take(crate::components::chat::join_invite::NOTE_MAX).collect();
+                TeaserMsg::Note(a) => state.view.teaser_note.perform(a),
+                TeaserMsg::Ask(key) if !state.view.teaser_busy => {
+                    state.view.teaser_busy = true;
+                    let note: String = state.view.teaser_note.text().trim().chars().take(crate::components::chat::join_invite::NOTE_MAX).collect();
                     return (Task::perform(chat::request_to_join_shown(api.clone(), key, Some(note)), |r| msg(ChatMsg::Teaser(TeaserMsg::Done(r.map(|_| "Request sent — a group admin will let you in").map_err(|e| e.message))))), None);
                 }
-                TeaserMsg::Withdraw(key) if !state.teaser_busy => {
-                    state.teaser_busy = true;
+                TeaserMsg::Withdraw(key) if !state.view.teaser_busy => {
+                    state.view.teaser_busy = true;
                     return (Task::perform(chat::withdraw_join_request(api.clone(), key), |r| msg(ChatMsg::Teaser(TeaserMsg::Done(r.map(|_| "Request withdrawn").map_err(|e| e.message))))), None);
                 }
                 TeaserMsg::Ask(_) | TeaserMsg::Withdraw(_) => {}
                 TeaserMsg::Done(r) => {
-                    state.teaser_busy = false;
+                    state.view.teaser_busy = false;
                     match r {
                         Ok(done) => {
-                            state.teaser_note = Default::default();
+                            state.view.teaser_note = Default::default();
                             state.notices.push(done.into());
                             // The card's "Request sent" comes with the list.
                             return (load(state, api), None);
@@ -1219,20 +1407,20 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             task
         }
         ChatMsg::OpenBrowse => {
-            state.browse = Some(Browse::default());
+            state.view.browse = Some(Browse::default());
             search_catalog(api, String::new())
         }
         ChatMsg::CloseBrowse => {
-            state.browse = None;
+            state.view.browse = None;
             Task::none()
         }
         ChatMsg::BrowseQuery(q) => {
-            if let Some(b) = state.browse.as_mut() {
+            if let Some(b) = state.view.browse.as_mut() {
                 b.query = q;
             }
             Task::none()
         }
-        ChatMsg::BrowseSearch => match state.browse.as_mut() {
+        ChatMsg::BrowseSearch => match state.view.browse.as_mut() {
             Some(b) => {
                 b.results = None;
                 search_catalog(api, b.query.clone())
@@ -1240,7 +1428,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             None => Task::none(),
         },
         ChatMsg::BrowseLoaded(result) => {
-            match (state.browse.as_mut(), result) {
+            match (state.view.browse.as_mut(), result) {
                 (Some(b), Ok(catalog)) => b.results = Some(catalog),
                 (Some(b), Err(e)) => {
                     b.results = Some(Catalog::default());
@@ -1258,13 +1446,13 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             // What the live presence events said stays truer than the list's snapshot.
             apply_presence(state);
             // The open room may have gone (left, deleted).
-            if state.selected.as_deref().is_some_and(|k| state.rooms.get(k).is_none()) && state.rooms.loaded {
-                state.selected = None;
+            if state.view.selected.as_deref().is_some_and(|k| state.rooms.get(k).is_none()) && state.rooms.loaded {
+                state.view.selected = None;
             }
             open_previews(state);
             let mut tasks = vec![];
             // The open room was locked and its key just arrived (someone shared it): read it again.
-            if let Some(open) = state.selected.clone().filter(|k| !state.rooms.get(k).is_some_and(display::is_teaser)) {
+            if let Some(open) = state.view.selected.clone().filter(|k| !state.rooms.get(k).is_some_and(display::is_teaser)) {
                 // A group card that just became a group (the request was approved): its feed.
                 if !state.messages.contains_key(&open) {
                     tasks.push(load_messages(state, api, &open));
@@ -1278,8 +1466,8 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                 // Membership may have changed: anyone new gets the key.
                 tasks.push(room_admin::heal(state, api, &open));
             }
-            if state.manage.as_ref().is_some_and(|m| state.rooms.get(&m.room_key).is_none()) {
-                state.manage = None;
+            if state.view.manage.as_ref().is_some_and(|m| state.rooms.get(&m.room_key).is_none()) {
+                state.view.manage = None;
             }
             if again {
                 tasks.push(Task::perform(chat::get_rooms(api.clone()), |r| msg(ChatMsg::RoomsLoaded(r))));
@@ -1288,6 +1476,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
         }
         ChatMsg::UnreadsLoaded(Ok(u)) => {
             state.unreads = u.unreads;
+            state.prefs = u.prefs.unwrap_or_default();
             Task::none()
         }
         ChatMsg::UnreadsLoaded(Err(_)) => Task::none(),
@@ -1301,7 +1490,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                     let list = list.into_iter().map(|m| rooms::open_message(m, keys.as_deref())).collect();
                     state.messages.insert(key.clone(), list);
                     let lookup = look_up_sharer(state, api, &key);
-                    let read = if state.selected.as_deref() == Some(key.as_str()) { mark_read(state, api, &key) } else { Task::none() };
+                    let read = if state.view.selected.as_deref() == Some(key.as_str()) { mark_read(state, api, &key) } else { Task::none() };
                     Task::batch([read, lookup])
                 }
                 Err(e) => {
@@ -1339,16 +1528,16 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             Task::none()
         }
         ChatMsg::CloseMenu => {
-            state.menu = None;
+            state.view.menu = None;
             Task::none()
         }
         ChatMsg::React(id, emoji) => {
-            state.emoji_ui.used(&emoji);
+            state.view.emoji_ui.used(&emoji);
             chat_actions::react(state, api, id, emoji)
         }
         ChatMsg::Reply(id) => chat_actions::reply(state, id),
         ChatMsg::CancelReply => {
-            state.reply_to = None;
+            state.view.reply_to = None;
             Task::none()
         }
         ChatMsg::Edit(id) => chat_actions::edit(state, id),
@@ -1361,29 +1550,29 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
         ChatMsg::CopyText(id) => chat_actions::copy(state, id, false),
         ChatMsg::CopyId(id) => chat_actions::copy(state, id, true),
         ChatMsg::OpenThread(id) => {
-            state.members_open = false;
+            state.view.members_open = false;
             chat_actions::open_thread(state, api, id)
         }
         ChatMsg::ToggleMembers => {
-            state.members_open = !state.members_open;
-            state.member_menu = None;
-            if state.members_open {
-                state.thread = None;
+            state.view.members_open = !state.view.members_open;
+            state.view.member_menu = None;
+            if state.view.members_open {
+                state.view.thread = None;
                 load_members(state, api, 0)
             } else {
                 Task::none()
             }
         }
         ChatMsg::MemberSearch(q) => {
-            state.member_search = q;
+            state.view.member_search = q;
             load_members(state, api, 0)
         }
         ChatMsg::MoreMembers => {
-            let offset = state.members_paged.as_ref().map_or(0, |p| p.members.len() as i64);
+            let offset = state.view.members_paged.as_ref().map_or(0, |p| p.members.len() as i64);
             load_members(state, api, offset)
         }
         ChatMsg::MembersLoaded(key, query, result) => {
-            if let Some(p) = state.members_paged.as_mut().filter(|p| p.room_key == key && p.query == query) {
+            if let Some(p) = state.view.members_paged.as_mut().filter(|p| p.room_key == key && p.query == query) {
                 p.loading = false;
                 match result {
                     Ok(page) => {
@@ -1402,61 +1591,61 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             Task::none()
         }
         ChatMsg::MemberMenu(id) => {
-            state.member_menu = if state.member_menu == Some(id) { None } else { Some(id) };
+            state.view.member_menu = if state.view.member_menu == Some(id) { None } else { Some(id) };
             Task::none()
         }
         ChatMsg::CloseMemberMenu => {
-            state.member_menu = None;
+            state.view.member_menu = None;
             Task::none()
         }
         ChatMsg::Mention(username) => {
-            state.member_menu = None;
-            if !state.draft.is_empty() && !state.draft.ends_with(' ') {
-                state.draft.push(' ');
+            state.view.member_menu = None;
+            if !state.view.draft.is_empty() && !state.view.draft.ends_with(' ') {
+                state.view.draft.push(' ');
             }
-            state.draft.push_str(&format!("@{username} "));
-            iced::widget::operation::focus(COMPOSER)
+            state.view.draft.push_str(&format!("@{username} "));
+            iced::widget::operation::focus(state.view.ids.composer.clone())
         }
         ChatMsg::MessageUser(id, username) => {
-            state.member_menu = None;
+            state.view.member_menu = None;
             let dm = state.rooms.rooms.iter().find(|r| display::is_dm(r) && r.allowed_user_ids.contains(&id) && r.allowed_user_ids.contains(&state.me_id)).map(|r| r.room_key.clone());
             match dm {
                 Some(key) => Task::done(msg(ChatMsg::OpenRoom(key))),
                 None => {
                     let mut form = new_chat_modal::State::new(state.can_create_public);
                     form.dm_username = username;
-                    state.new_chat = Some(form);
+                    state.view.new_chat = Some(form);
                     Task::none()
                 }
             }
         }
         ChatMsg::CopyValue(value, note) => {
-            state.member_menu = None;
+            state.view.member_menu = None;
             state.notices.push(note.into());
             iced::clipboard::write(value)
         }
         ChatMsg::MemberPermissions(id) => {
-            state.member_menu = None;
+            state.view.member_menu = None;
             let task = room_admin::open(state, Tab::Members, api);
-            if let Some(m) = state.manage.as_mut() {
+            if let Some(m) = state.view.manage.as_mut() {
                 m.expanded = Some(id);
             }
             task
         }
         ChatMsg::KickMember(id, name) => {
-            state.member_menu = None;
+            state.view.member_menu = None;
             let task = room_admin::open(state, Tab::Members, api);
-            if let Some(m) = state.manage.as_mut() {
+            if let Some(m) = state.view.manage.as_mut() {
                 m.confirm = Some(manage_room::Confirm::Kick(id, name));
             }
             task
         }
         ChatMsg::OpenProfile(user) => {
-            state.member_menu = None;
-            state.menu = None;
+            state.view.member_menu = None;
+            state.view.menu = None;
             let user = *user;
             let (id, username, me) = (user.id, user.username.clone(), user.id == state.me_id);
-            state.profile = Some(user_profile::State::new(user, state.selected.clone()));
+            state.view.profile = Some(user_profile::State::new(user, state.view.selected.clone()));
             let mut tasks = vec![Task::perform(chat::get_user_profile(api.clone(), id.to_string()), move |r| msg(ChatMsg::ProfileLoaded(id, r.map(Box::new))))];
             if !me {
                 tasks.push(Task::perform(chat::get_user_relationship(api.clone(), crate::api::client::enc(&username)), move |r| msg(ChatMsg::ProfileRelationship(id, r))));
@@ -1464,7 +1653,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             Task::batch(tasks)
         }
         ChatMsg::ProfileLoaded(id, result) => {
-            if let Some(p) = state.profile.as_mut().filter(|p| p.user.id == id) {
+            if let Some(p) = state.view.profile.as_mut().filter(|p| p.user.id == id) {
                 p.loaded = true;
                 if let Ok(full) = result {
                     let mut full = *full;
@@ -1485,13 +1674,13 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             Task::none()
         }
         ChatMsg::ProfileRelationship(id, result) => {
-            if let Some(p) = state.profile.as_mut().filter(|p| p.user.id == id) {
+            if let Some(p) = state.view.profile.as_mut().filter(|p| p.user.id == id) {
                 p.relationship = Some(result.unwrap_or_default());
             }
             Task::none()
         }
         ChatMsg::Profile(pm) => {
-            let Some(p) = state.profile.as_mut() else { return (Task::none(), None) };
+            let Some(p) = state.view.profile.as_mut() else { return (Task::none(), None) };
             let user = p.user.clone();
             let pay = format!("{}/pay/{}", crate::api::client::normalize_base(api.base()), user.username);
             match pm {
@@ -1500,7 +1689,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                     Task::none()
                 }
                 ProfileMsg::Close => {
-                    state.profile = None;
+                    state.view.profile = None;
                     Task::none()
                 }
                 ProfileMsg::Quick(v) => {
@@ -1509,7 +1698,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                 }
                 ProfileMsg::SendQuick => {
                     let text = p.quick.trim().to_string();
-                    state.profile = None;
+                    state.view.profile = None;
                     let dm = state.rooms.rooms.iter().find(|r| display::is_dm(r) && r.allowed_user_ids.contains(&user.id) && r.allowed_user_ids.contains(&state.me_id)).map(|r| r.room_key.clone());
                     match dm {
                         Some(key) => {
@@ -1518,7 +1707,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                             if text.is_empty() {
                                 open
                             } else {
-                                state.draft = text;
+                                state.view.draft = text;
                                 let sent = send(state, api).unwrap_or_else(|e| {
                                     error = Some(e);
                                     Task::none()
@@ -1530,9 +1719,9 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                             // No DM yet: make one (its key), the text waits in the box.
                             let mut form = new_chat_modal::State::new(state.can_create_public);
                             form.dm_username = user.username.clone();
-                            state.new_chat = Some(form);
+                            state.view.new_chat = Some(form);
                             if !text.is_empty() {
-                                state.draft = text;
+                                state.view.draft = text;
                             }
                             Task::none()
                         }
@@ -1557,7 +1746,7 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                     iced::clipboard::write(a)
                 }
                 ProfileMsg::OpenRoom(key) => {
-                    state.profile = None;
+                    state.view.profile = None;
                     let (t, e) = update(state, ChatMsg::OpenRoom(key), api);
                     error = e;
                     t
@@ -1565,17 +1754,17 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
                 ProfileMsg::Cheque => Task::done(Message::NotYet("Writing a cheque from someone's card")),
                 ProfileMsg::Invoice => Task::done(Message::NotYet("Issuing an invoice from someone's card")),
                 ProfileMsg::EditProfile => {
-                    state.profile = None;
+                    state.view.profile = None;
                     Task::done(Message::Navigate(crate::app::Nav::Settings))
                 }
                 ProfileMsg::Permissions => {
-                    state.profile = None;
+                    state.view.profile = None;
                     let (t, e) = update(state, ChatMsg::MemberPermissions(user.id), api);
                     error = e;
                     t
                 }
                 ProfileMsg::Remove => {
-                    state.profile = None;
+                    state.view.profile = None;
                     let (t, e) = update(state, ChatMsg::KickMember(user.id, user.username.clone()), api);
                     error = e;
                     t
@@ -1585,8 +1774,8 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
         ChatMsg::AttachPath(path) => chat_media::attach(state, path),
         ChatMsg::AttachFinance(kind, item) => {
             chat_media::clear_attachment(state);
-            state.pending_finance = Some((kind, *item));
-            iced::widget::operation::focus(COMPOSER)
+            state.view.pending_finance = Some((kind, *item));
+            iced::widget::operation::focus(state.view.ids.composer.clone())
         }
         ChatMsg::ClearAttachment => {
             chat_media::clear_attachment(state);
@@ -1594,26 +1783,26 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
         }
         ChatMsg::SaveAttachment(id) => chat_media::save(state, id),
         ChatMsg::OpenImage(id) => {
-            state.lightbox = Some(id);
+            state.view.lightbox = Some(id);
             Task::none()
         }
         ChatMsg::CloseImage => {
-            if let Some(id) = state.lightbox.take() {
+            if let Some(id) = state.view.lightbox.take() {
                 state.media.forget(&format!("big:{id}"));
             }
             Task::none()
         }
         ChatMsg::OpenEmoji => {
             chat_media::open_emoji(state);
-            iced::widget::operation::focus(crate::components::chat::emoji_picker::EMOJI_SEARCH)
+            iced::widget::operation::focus(state.view.emoji_ui.search_id.clone())
         }
         ChatMsg::EmojiCategory(i) => {
-            state.emoji_ui.category = i;
-            state.emoji_ui.query.clear();
+            state.view.emoji_ui.category = i;
+            state.view.emoji_ui.query.clear();
             Task::none()
         }
         ChatMsg::EmojiQuery(q) => {
-            state.emoji_ui.query = q;
+            state.view.emoji_ui.query = q;
             Task::none()
         }
         ChatMsg::Fund(fm) => {
@@ -1767,28 +1956,28 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             }
         }
         ChatMsg::EmojiSkin => {
-            state.emoji_ui.skin = (state.emoji_ui.skin + 1) % crate::components::chat::emoji_picker::SKINS.len();
+            state.view.emoji_ui.skin = (state.view.emoji_ui.skin + 1) % crate::components::chat::emoji_picker::SKINS.len();
             Task::none()
         }
         ChatMsg::OpenGifs => chat_media::open_gifs(state, api),
         ChatMsg::ClosePanel => {
-            state.panel = None;
+            state.view.panel = None;
             Task::none()
         }
         ChatMsg::InsertEmoji(e) => {
-            state.emoji_ui.used(&e);
-            state.draft.push_str(&e);
-            iced::widget::operation::focus(COMPOSER)
+            state.view.emoji_ui.used(&e);
+            state.view.draft.push_str(&e);
+            iced::widget::operation::focus(state.view.ids.composer.clone())
         }
         ChatMsg::GifTab(t) => {
-            if let Some(Panel::Gifs(p)) = state.panel.as_mut() {
+            if let Some(Panel::Gifs(p)) = state.view.panel.as_mut() {
                 p.tab = t;
             }
             chat_media::load_gifs(state, api, 0)
         }
         ChatMsg::GifQuery(q) => {
             let cleared = q.trim().is_empty();
-            if let Some(Panel::Gifs(p)) = state.panel.as_mut() {
+            if let Some(Panel::Gifs(p)) = state.view.panel.as_mut() {
                 p.query = q;
             }
             // Emptied: back to trending; otherwise Enter searches.
@@ -1796,14 +1985,14 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
         }
         ChatMsg::GifSearch => chat_media::load_gifs(state, api, 0),
         ChatMsg::GifCategory(q) => {
-            if let Some(Panel::Gifs(p)) = state.panel.as_mut() {
+            if let Some(Panel::Gifs(p)) = state.view.panel.as_mut() {
                 p.query = q;
             }
             chat_media::load_gifs(state, api, 0)
         }
         ChatMsg::GifScrolled => Task::none(),
         ChatMsg::MoreGifs => {
-            let offset = match &state.panel {
+            let offset = match &state.view.panel {
                 Some(Panel::Gifs(p)) => p.items.as_ref().map_or(0, |i| i.len() as i64),
                 _ => 0,
             };
@@ -1823,17 +2012,17 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             t
         }
         ChatMsg::OpenPlus => {
-            state.panel = if matches!(state.panel, Some(Panel::Plus)) { None } else { Some(Panel::Plus) };
+            state.view.panel = if matches!(state.view.panel, Some(Panel::Plus)) { None } else { Some(Panel::Plus) };
             Task::none()
         }
         ChatMsg::InsertTime(tok) => {
-            state.panel = None;
-            if !state.draft.is_empty() && !state.draft.ends_with(' ') {
-                state.draft.push(' ');
+            state.view.panel = None;
+            if !state.view.draft.is_empty() && !state.view.draft.ends_with(' ') {
+                state.view.draft.push(' ');
             }
-            state.draft.push_str(&tok);
-            state.draft.push(' ');
-            iced::widget::operation::focus(COMPOSER)
+            state.view.draft.push_str(&tok);
+            state.view.draft.push(' ');
+            iced::widget::operation::focus(state.view.ids.composer.clone())
         }
         ChatMsg::Tick => {
             state.clock = state.clock_start.elapsed().as_millis() as u64;
@@ -1843,24 +2032,25 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             }
             Task::none()
         }
+        ChatMsg::PopOut(_) => Task::none(), // the app opens the window
         ChatMsg::OpenPinned => {
-            state.pinned_open = true;
+            state.view.pinned_open = true;
             Task::none()
         }
         ChatMsg::Search(m) => super::chat_search::update(state, m, api),
         ChatMsg::ClosePinned => {
-            state.pinned_open = false;
+            state.view.pinned_open = false;
             Task::none()
         }
         ChatMsg::JumpTo(id) => {
-            state.pinned_open = false;
-            let feed = state.selected.as_ref().and_then(|k| state.messages.get(k));
+            state.view.pinned_open = false;
+            let feed = state.view.selected.as_ref().and_then(|k| state.messages.get(k));
             match feed.and_then(|f| f.iter().find(|m| m.id == id)) {
                 Some(_) => {
                     // Marked (it carries the id the scroll looks for), then scrolled to where it is.
-                    state.flash = Some(id);
+                    state.view.flash = Some(id);
                     Task::batch([
-                        message_list::scroll_to_flashed(),
+                        message_list::scroll_to_flashed(state.view.ids.feed.clone(), state.view.ids.jump.clone()),
                         Task::perform(tokio::time::sleep(std::time::Duration::from_millis(1600)), move |_| msg(ChatMsg::Unflash(id))),
                     ])
                 }
@@ -1871,17 +2061,17 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             }
         }
         ChatMsg::Unflash(id) => {
-            if state.flash == Some(id) {
-                state.flash = None;
+            if state.view.flash == Some(id) {
+                state.view.flash = None;
             }
             Task::none()
         }
         ChatMsg::CloseThread => {
-            state.thread = None;
+            state.view.thread = None;
             Task::none()
         }
         ChatMsg::ThreadDraft(v) => {
-            if let Some(t) = state.thread.as_mut() {
+            if let Some(t) = state.view.thread.as_mut() {
                 t.draft = v;
             }
             Task::none()
@@ -1898,30 +2088,37 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
         ChatMsg::Escape => {
             if state.recording.is_some() {
                 cancel_recording(state);
-            } else if state.join.is_some() {
-                state.join = None;
-            } else if state.lightbox.is_some() {
-                state.lightbox = None;
-            } else if state.panel.is_some() {
-                state.panel = None;
-            } else if state.menu.is_some() || state.member_menu.is_some() {
-                state.menu = None;
-                state.member_menu = None;
-            } else if state.profile.is_some() {
-                state.profile = None;
-            } else if state.pinned_open {
-                state.pinned_open = false;
-            } else if state.search.is_some() {
-                state.search = None;
-            } else if state.editing.is_some() {
+            } else if state.view.join.is_some() {
+                state.view.join = None;
+            } else if state.view.lightbox.is_some() {
+                state.view.lightbox = None;
+            } else if state.view.panel.is_some() {
+                state.view.panel = None;
+            } else if state.view.menu.is_some() || state.view.member_menu.is_some() {
+                state.view.menu = None;
+                state.view.member_menu = None;
+            } else if state.view.profile.is_some() {
+                state.view.profile = None;
+            } else if state.view.security.is_some() {
+                state.view.security = None;
+            } else if state.view.pinned_open {
+                state.view.pinned_open = false;
+            } else if state.view.search.is_some() {
+                state.view.search = None;
+            } else if state.view.editing.is_some() {
                 chat_actions::cancel_edit(state);
-            } else if state.reply_to.is_some() {
-                state.reply_to = None;
+            } else if state.view.reply_to.is_some() {
+                state.view.reply_to = None;
             }
             Task::none()
         }
         ChatMsg::Manage(m) => {
             let (task, e) = room_admin::update(state, m, api);
+            error = e;
+            task
+        }
+        ChatMsg::Security(m) => {
+            let (task, e) = security(state, m, api);
             error = e;
             task
         }
@@ -1933,32 +2130,32 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
         ChatMsg::OpenNewChat(kind) => {
             let mut form = new_chat_modal::State::new(state.can_create_public);
             form.kind = kind;
-            state.new_chat = Some(form);
+            state.view.new_chat = Some(form);
             Task::none()
         }
         ChatMsg::NewChat(NewChatMsg::Close) => {
-            state.new_chat = None;
+            state.view.new_chat = None;
             Task::none()
         }
         ChatMsg::NewChat(NewChatMsg::Submit) => submit_new_chat(state, api),
         ChatMsg::NewChat(m) => {
-            if let Some(form) = state.new_chat.as_mut() {
+            if let Some(form) = state.view.new_chat.as_mut() {
                 form.update(m);
             }
             Task::none()
         }
         ChatMsg::NewChatProfiles(profiles) => create_with_profiles(state, api, profiles),
         ChatMsg::NewChatCreated(Ok(room)) => {
-            state.new_chat = None;
+            state.view.new_chat = None;
             let key = room.room_key.clone();
             state.rooms.upsert(*room);
-            state.selected = Some(key.clone());
+            state.view.selected = Some(key.clone());
             state.messages.remove(&key);
             room_keys(state, &key);
-            Task::batch([load(state, api), load_messages(state, api, &key), iced::widget::operation::focus(COMPOSER)])
+            Task::batch([load(state, api), load_messages(state, api, &key), iced::widget::operation::focus(state.view.ids.composer.clone())])
         }
         ChatMsg::NewChatCreated(Err(e)) => {
-            if let Some(form) = state.new_chat.as_mut() {
+            if let Some(form) = state.view.new_chat.as_mut() {
                 form.busy = false;
                 form.error = Some(e);
             }
@@ -1999,8 +2196,11 @@ pub fn on_socket(state: &mut State, event: &Value, api: &Api) -> Task<Message> {
                 r.last_message = Some(preview_of(&m));
                 r.last_timestamp = Some(m.created_at.clone());
             });
+            if !mine {
+                state.incoming.push(incoming_of(&m));
+            }
             state.push_message(m);
-            if state.selected.as_deref() == Some(key.as_str()) {
+            if state.view.selected.as_deref() == Some(key.as_str()) || state.shown_elsewhere.contains(&key) {
                 mark_read(state, api, &key)
             } else {
                 if !mine {
@@ -2014,7 +2214,7 @@ pub fn on_socket(state: &mut State, event: &Value, api: &Api) -> Task<Message> {
                 super::chat_search::observe(state, &m);
                 let keys = room_keys(state, &m.room_id);
                 let m = rooms::open_message(m, keys.as_deref());
-                if let Some(t) = state.thread.as_mut() {
+                if let Some(t) = state.view.thread.as_mut() {
                     if let Some(x) = t.find_mut(m.id) {
                         *x = m.clone();
                     }
@@ -2054,10 +2254,10 @@ pub fn on_socket(state: &mut State, event: &Value, api: &Api) -> Task<Message> {
             for r in state.rooms.rooms.iter_mut() {
                 r.allowed_users.iter_mut().for_each(fix);
             }
-            if let Some(p) = state.members_paged.as_mut() {
+            if let Some(p) = state.view.members_paged.as_mut() {
                 p.members.iter_mut().for_each(fix);
             }
-            if let Some(p) = state.profile.as_mut() {
+            if let Some(p) = state.view.profile.as_mut() {
                 fix(&mut p.user);
             }
             Task::none()
@@ -2077,9 +2277,9 @@ pub fn on_socket(state: &mut State, event: &Value, api: &Api) -> Task<Message> {
             if let Some(feed) = state.messages.get_mut(&room_id) {
                 feed.retain(|m| !ids.contains(&m.id));
             }
-            if state.thread.as_ref().is_some_and(|t| ids.contains(&t.root_id)) {
-                state.thread = None;
-            } else if let Some(t) = state.thread.as_mut() {
+            if state.view.thread.as_ref().is_some_and(|t| ids.contains(&t.root_id)) {
+                state.view.thread = None;
+            } else if let Some(t) = state.view.thread.as_mut() {
                 t.replies.retain(|m| !ids.contains(&m.id));
             }
             state.polls.retain(|id, _| !ids.contains(id));
@@ -2093,7 +2293,7 @@ pub fn on_socket(state: &mut State, event: &Value, api: &Api) -> Task<Message> {
             if let Some(id) = message_id {
                 super::chat_search::forget(state, &HashSet::from([id]));
             }
-            if let (Some(t), Some(id)) = (state.thread.as_mut(), message_id) {
+            if let (Some(t), Some(id)) = (state.view.thread.as_mut(), message_id) {
                 t.replies.retain(|m| m.id != id);
             }
             Task::none()
@@ -2132,7 +2332,7 @@ pub fn on_socket(state: &mut State, event: &Value, api: &Api) -> Task<Message> {
 
 /// After the socket came back: what happened in the gap is re-fetched.
 pub fn on_reconnect(state: &mut State, api: &Api) -> Task<Message> {
-    let open = state.selected.clone();
+    let open = state.view.selected.clone();
     state.messages.retain(|k, _| Some(k) == open.as_ref());
     let mut tasks = vec![load(state, api)];
     if let Some(key) = open {
@@ -2141,9 +2341,21 @@ pub fn on_reconnect(state: &mut State, api: &Api) -> Task<Message> {
     Task::batch(tasks)
 }
 
+/// The chat page of the main window: the chat list, the open chat, the windows over it.
 pub fn view(state: &State) -> El<'_> {
-    let conversation: El = match state.selected_room() {
-        Some(room) if display::is_teaser(room) => crate::components::chat::group_teaser::view(room, state.me_id, &state.teaser_note, state.teaser_busy),
+    render(state, &state.view, true)
+}
+
+/// A chat in a window of its own (app/chat_windows.rs): its conversation and the windows over
+/// it — no chat list.
+pub fn window_view<'a>(state: &'a State, v: &'a ChatView) -> El<'a> {
+    render(state, v, false)
+}
+
+fn render<'a>(state: &'a State, v: &'a ChatView, main: bool) -> El<'a> {
+    let selected_room = v.selected.as_deref().and_then(|k| state.rooms.get(k));
+    let conversation: El = match selected_room {
+        Some(room) if display::is_teaser(room) => crate::components::chat::group_teaser::view(room, state.me_id, &v.teaser_note, v.teaser_busy),
         Some(room) => {
             let rights = Rights {
                 me: state.me_id,
@@ -2153,15 +2365,17 @@ pub fn view(state: &State) -> El<'_> {
                 write: room.is_member != Some(false),
             };
             let feed = Feed {
+                feed_id: v.ids.feed.clone(),
+                jump_id: v.ids.jump.clone(),
                 messages: state.messages.get(&room.room_key).map(Vec::as_slice),
                 loading: state.loading.contains(&room.room_key),
                 rights,
-                menu: state.menu,
+                menu: v.menu,
                 members: &room.allowed_users,
-                flash: state.flash,
+                flash: v.flash,
                 media: &state.media,
                 clock: state.clock,
-                emoji: &state.emoji_ui,
+                emoji: &v.emoji_ui,
                 cheques: &state.cheques,
                 explorers: &state.explorers,
                 wallets: &state.my_wallets,
@@ -2173,36 +2387,36 @@ pub fn view(state: &State) -> El<'_> {
                 private: display::is_encrypted_room(room),
                 playing: state.player.as_ref(),
             };
-            let mode = match (&state.reply_to, state.editing) {
+            let mode = match (&v.reply_to, v.editing) {
                 (_, Some(_)) => composer::Mode::Edit,
                 (Some(m), None) => composer::Mode::Reply(m),
                 _ => composer::Mode::Write,
             };
             let main = column![
-                chat_header::view(room, state.me_id, state.rooms.get(&room.room_key).and_then(|r| r.join_requests_count).unwrap_or(0), state.members_open, state.search.as_ref().is_some_and(|s| s.room_key == room.room_key)),
+                chat_header::view(room, state.me_id, state.rooms.get(&room.room_key).and_then(|r| r.join_requests_count).unwrap_or(0), v.members_open, v.search.as_ref().is_some_and(|s| s.room_key == room.room_key), main),
                 hline(),
-                feed_with_panel(state, message_list::view(feed)),
-                composer::view(room, &state.draft, state.sending, state.locked.get(&room.room_key), mode, state.pending_file.as_ref(), state.media.frames("pending").map(|f| f.at(0)), state.pending_finance.as_ref(), state.recording.as_ref(), crate::player::gst().is_some()),
+                feed_with_panel(state, v, message_list::view(feed)),
+                composer::view(room, &v.draft, v.sending, state.locked.get(&room.room_key), mode, v.pending_file.as_ref(), state.media.frames("pending").map(|f| f.at(0)), v.pending_finance.as_ref(), state.recording.as_ref(), crate::player::gst().is_some(), v.ids.composer.clone()),
                 typing_bar(state.typing.get(&room.room_key).map(Vec::as_slice).unwrap_or(&[]), state.clock),
             ]
             .width(Fill)
             .height(Fill);
-            let search = state.search.as_ref().filter(|s| s.room_key == room.room_key);
-            match (state.thread.as_ref().filter(|t| t.room_key == room.room_key), search) {
+            let search = v.search.as_ref().filter(|s| s.room_key == room.room_key);
+            match (v.thread.as_ref().filter(|t| t.room_key == room.room_key), search) {
                 (Some(t), _) => {
                     let locked = state.locked.get(&room.room_key).filter(|_| display::is_encrypted_room(room)).map(KeyProblem::explain);
-                    row![main, thread_panel::view(t, rights, state.menu, &room.allowed_users, display::is_encrypted_room(room), locked, &state.media, state.clock, &state.emoji_ui, (&state.cheques, &state.explorers, &state.my_wallets, &state.invoices, &state.me_name, &state.fund))].into()
+                    row![main, thread_panel::view(v.ids.thread_input.clone(), t, rights, v.menu, &room.allowed_users, display::is_encrypted_room(room), locked, &state.media, state.clock, &v.emoji_ui, (&state.cheques, &state.explorers, &state.my_wallets, &state.invoices, &state.me_name, &state.fund))].into()
                 }
-                (None, Some(s)) => row![main, search_panel::view(s, state.search_index.get(&room.room_key), display::is_encrypted_room(room), &state.me_name)].into(),
-                (None, None) if state.members_open && !display::is_dm(room) => {
+                (None, Some(s)) => row![main, search_panel::view(v.ids.search_input.clone(), s, state.search_index.get(&room.room_key), display::is_encrypted_room(room), &state.me_name)].into(),
+                (None, None) if v.members_open && !display::is_dm(room) => {
                     let side = members_sidebar::view(members_sidebar::View {
                         room,
                         me: state.me_id,
                         is_admin: state.is_admin,
-                        search: &state.member_search,
-                        paged: state.members_paged.as_ref().filter(|p| p.room_key == room.room_key),
+                        search: &v.member_search,
+                        paged: v.members_paged.as_ref().filter(|p| p.room_key == room.room_key),
                         pending: state.pending_admissions.get(&room.room_key).map(Vec::as_slice).unwrap_or(&[]),
-                        menu: state.member_menu,
+                        menu: v.member_menu,
                     });
                     row![main, side].into()
                 }
@@ -2210,42 +2424,59 @@ pub fn view(state: &State) -> El<'_> {
                 (None, None) => row![main].into(),
             }
         }
-        None => empty_state(state),
+        None if main => empty_state(state),
+        None => iced::widget::center(text("This chat isn't available any more").size(13).color(TEXT_SECONDARY)).into(),
     };
-    let page: El = row![chat_sidebar::view(state), conversation].into();
+    let page: El = if main { row![chat_sidebar::view(state), conversation].into() } else { conversation };
     let mut layers = vec![page];
-    if let Some(b) = &state.browse {
+    if let Some(b) = &v.browse {
         layers.push(browse_rooms::view(b));
     }
-    if let Some(form) = &state.new_chat {
+    if let Some(form) = &v.new_chat {
         layers.push(new_chat_modal::view(form));
     }
-    if let Some(f) = &state.poll_form {
+    if let Some(f) = &v.poll_form {
         layers.push(crate::components::chat::poll_card::poll_modal(f));
     }
-    if let Some(f) = &state.draw_form {
-        let members = state.selected_room().map(|r| r.member_count.unwrap_or(r.allowed_users.len() as i64)).unwrap_or(0);
+    if let Some(f) = &v.draw_form {
+        let members = selected_room.map(|r| r.member_count.unwrap_or(r.allowed_users.len() as i64)).unwrap_or(0);
         layers.push(crate::components::chat::poll_card::draw_modal(f, members));
     }
-    if let Some(j) = &state.join {
+    if let Some(j) = &v.join {
         layers.push(crate::components::chat::join_invite::view(j));
     }
-    if let Some(room) = state.selected_room().filter(|_| state.pinned_open) {
+    if let Some(room) = selected_room.filter(|_| v.pinned_open) {
         let mut pinned: Vec<&ChatMessageItem> = state.messages.get(&room.room_key).map(|f| f.iter().filter(|m| m.is_pinned == Some(true)).collect()).unwrap_or_default();
         pinned.reverse();
         let can_unpin = crate::store::room_permissions::effective(room, state.me_id, state.is_admin).contains(&crate::store::room_permissions::Perm::PinMessages);
         layers.push(pinned_modal::view(pinned, can_unpin));
     }
-    if let Some(id) = state.lightbox {
+    if let Some(st) = &v.security {
+        if let Some(room) = state.rooms.get(&st.room_key) {
+            let access = room_admin::access(state, room);
+            layers.push(crate::components::chat::room_security::view(crate::components::chat::room_security::View {
+                st,
+                room,
+                me: state.me_id,
+                my_key: state.keys.public_key(),
+                keys: &state.keys,
+                pending: state.pending_admissions.get(&room.room_key).map(Vec::as_slice).unwrap_or(&[]),
+                can_approve: access.has_key && !state.locked.contains_key(&room.room_key),
+                can_rotate: room.chat_type != "public" && crate::store::room_permissions::effective(room, state.me_id, state.is_admin).contains(&crate::store::room_permissions::Perm::ManageKeys),
+                rotating: state.healing.contains(&room.room_key),
+            }));
+        }
+    }
+    if let Some(id) = v.lightbox {
         layers.push(lightbox(state, id));
     }
-    if let Some(p) = &state.profile {
+    if let Some(p) = &v.profile {
         let room = p.room_key.as_deref().and_then(|k| state.rooms.get(k));
         let pending = room.and_then(|r| state.pending_admissions.get(&r.room_key)).is_some_and(|ids| ids.contains(&p.user.id));
         let trust = p.user.e2ee_public_key.as_deref().and_then(|k| state.keys.trust_of(p.user.id, k));
         layers.push(user_profile::view(p, user_profile::Context { me: state.me_id, is_admin: state.is_admin, room, pending, trust }));
     }
-    if let Some(form) = &state.manage {
+    if let Some(form) = &v.manage {
         if let Some(room) = state.rooms.get(&form.room_key) {
             let pending = state.pending_admissions.get(&room.room_key).map(Vec::as_slice).unwrap_or(&[]);
             layers.push(manage_room::view(form, room, room_admin::access(state, room), pending));
@@ -2281,11 +2512,11 @@ fn typing_bar<'a>(who: &[(i64, String, std::time::Instant)], clock: u64) -> El<'
 }
 
 /// The feed, with the emoji / GIF pop-up over its bottom-right corner when open.
-fn feed_with_panel<'a>(state: &'a State, feed: El<'a>) -> El<'a> {
-    match &state.panel {
+fn feed_with_panel<'a>(state: &'a State, v: &'a ChatView, feed: El<'a>) -> El<'a> {
+    match &v.panel {
         Some(panel) => iced::widget::stack![
             feed,
-            iced::widget::container(media_picker::view(panel, &state.media, &state.emoji_ui, state.modules, state.selected_room().is_some_and(|r| crate::store::room_permissions::effective(r, state.me_id, state.is_admin).contains(&crate::store::room_permissions::Perm::ManageRoom))))
+            iced::widget::container(media_picker::view(panel, &state.media, &v.emoji_ui, state.modules, v.selected.as_deref().and_then(|k| state.rooms.get(k)).is_some_and(|r| crate::store::room_permissions::effective(r, state.me_id, state.is_admin).contains(&crate::store::room_permissions::Perm::ManageRoom)), v.ids.gif_search.clone()))
                 .width(Fill)
                 .height(Fill)
                 .align_x(if panel.on_left() { iced::alignment::Horizontal::Left } else { iced::alignment::Horizontal::Right })
@@ -2315,15 +2546,14 @@ fn lightbox(state: &State, id: i64) -> El<'_> {
     ]
     .spacing(10)
     .align_y(Alignment::Center);
-    iced::widget::mouse_area(
+    crate::components::overlay::cover(
         container(column![bar, iced::widget::opaque(container(pic).width(Fill).height(Fill))].spacing(12))
             .width(Fill)
             .height(Fill)
             .padding(28)
             .style(|_| iced::widget::container::Style { background: Some(rgba(0x000000, 0.88).into()), ..Default::default() }),
+        msg(ChatMsg::CloseImage),
     )
-    .on_press(msg(ChatMsg::CloseImage))
-    .into()
 }
 
 fn empty_state(state: &State) -> El<'_> {
@@ -2429,9 +2659,9 @@ mod tests {
     fn the_message_box_offers_the_mic_and_the_camera_when_it_is_empty() {
         let room = ChatRoomItem { room_key: "r".into(), chat_type: "dm".into(), title: "Ann".into(), is_member: Some(true), ..Default::default() };
         // Empty: the mic and the camera; written text: the send button; recording: the red bar.
-        let _ = composer::view(&room, "", false, None, composer::Mode::Write, None, None, None, None, true);
-        let _ = composer::view(&room, "hi", false, None, composer::Mode::Write, None, None, None, None, true);
+        let _ = composer::view(&room, "", false, None, composer::Mode::Write, None, None, None, None, true, iced::widget::Id::from(COMPOSER));
+        let _ = composer::view(&room, "hi", false, None, composer::Mode::Write, None, None, None, None, true, iced::widget::Id::from(COMPOSER));
         let voice = recording_now(crate::recorder::Kind::Voice, false);
-        let _ = composer::view(&room, "", false, None, composer::Mode::Write, None, None, None, Some(&voice), true);
+        let _ = composer::view(&room, "", false, None, composer::Mode::Write, None, None, None, Some(&voice), true, iced::widget::Id::from(COMPOSER));
     }
 }

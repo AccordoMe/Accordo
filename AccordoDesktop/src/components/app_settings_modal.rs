@@ -56,6 +56,10 @@ pub enum Pref {
     HideOnBlur,
     LockWalletsOnHide,
     Shortcuts,
+    /// The desktop (General → System): the tray icon, closing into it, starting in it.
+    Tray,
+    CloseToTray,
+    StartHidden,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +70,8 @@ pub enum AppSettingsMsg {
     Scale(f32),
     StartPage(&'static str),
     Toggle(Pref, bool),
+    /// General → System: start with the computer (the autostart entry) on or off.
+    Autostart(bool),
     /// A section on (true) or hidden (false).
     Module(crate::modules::Module, bool),
     HideNow,
@@ -104,6 +110,9 @@ pub struct View<'a> {
     pub wallet_kept_until: Option<i64>,
     /// Storage: the open account's chat key (None: signed out).
     pub chat_key: Option<ChatKeyInfo>,
+    /// General → System: the autostart entry is there; the tray icon is up.
+    pub autostart: bool,
+    pub tray_up: bool,
 }
 
 fn msg(m: AppSettingsMsg) -> Message {
@@ -112,6 +121,32 @@ fn msg(m: AppSettingsMsg) -> Message {
 
 fn section<'a>(title: &'a str, body: El<'a>) -> El<'a> {
     column![text(title).size(11).font(BOLD).color(TEXT_SECONDARY), body].spacing(8).into()
+}
+
+/// General → System: the tray icon, closing into it, starting with the computer and in the tray.
+fn system<'a>(v: &View<'a>) -> El<'a> {
+    let s = v.store;
+    let tray_hint = if s.tray && !v.tray_up {
+        "This desktop shows no tray icons right now. On GNOME the AppIndicator extension adds them (Ubuntu has it on)."
+    } else {
+        "The Accordo icon by the clock, with a red dot while something's unread. Click it to open the window."
+    };
+    // Each one only means something with the one above it on.
+    let dependent = |on: bool, enabled: bool, pref: Pref| -> El<'a> {
+        let t = toggler(on && enabled).size(20).style(switch);
+        if enabled { t.on_toggle(move |x| msg(AppSettingsMsg::Toggle(pref, x))).into() } else { t.into() }
+    };
+    section(
+        "SYSTEM",
+        column![
+            setting("Show in the system tray", tray_hint, switch_for(s.tray, Pref::Tray)),
+            setting("Keep running when the window is closed", "Closing the window leaves Accordo in the tray: messages still arrive and notify you. Quit from the tray icon's menu.", dependent(s.close_to_tray, s.tray, Pref::CloseToTray)),
+            setting("Start with the computer", "Opens Accordo when you sign in to your desktop.", toggler(v.autostart).size(20).style(switch).on_toggle(|x| msg(AppSettingsMsg::Autostart(x))).into()),
+            setting("Start in the tray", "When it starts with the computer: just the tray icon, no window until you open it.", dependent(s.start_hidden, s.tray && v.autostart, Pref::StartHidden)),
+        ]
+        .spacing(8)
+        .into(),
+    )
 }
 
 /// A labelled row: title, a line of explanation, the control on the right.
@@ -177,6 +212,8 @@ fn general<'a>(v: &View<'a>) -> El<'a> {
             .spacing(8)
             .into(),
         ),
+        // The desktop: Linux's tray and autostart (src/system/).
+        if cfg!(target_os = "linux") { system(v) } else { space().height(0).into() },
         section(
             "SERVER",
             column![

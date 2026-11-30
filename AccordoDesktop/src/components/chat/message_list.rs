@@ -42,6 +42,9 @@ pub struct Rights {
 }
 
 pub struct Feed<'a> {
+    /// The window's feed and jump-target ids (ViewIds).
+    pub feed_id: iced::widget::Id,
+    pub jump_id: iced::widget::Id,
     pub messages: Option<&'a [ChatMessageItem]>,
     pub loading: bool,
     pub rights: Rights,
@@ -93,19 +96,22 @@ pub fn can_delete(m: &ChatMessageItem, r: &Rights) -> bool {
 }
 
 /// The id of the message being jumped to (the one `Feed::flash` marks).
-const JUMP_TARGET: &str = "jump-target";
+/// The message being jumped to (the main window's; a chat window has its own: ViewIds).
+pub const JUMP_TARGET: &str = "jump-target";
 
 /// Scrolls the chat so the message being jumped to sits in the middle — found by where it really
 /// is, not guessed from its place in the list (pictures and cards make rows of every height). The
 /// feed is anchored at the bottom, and iced counts its offsets from there.
-pub fn scroll_to_flashed() -> Task<Message> {
+/// `feed`, `jump`: the window's feed and jump-target ids (ViewIds) — the operation runs in
+/// every window.
+pub fn scroll_to_flashed(feed: iced::widget::Id, jump: iced::widget::Id) -> Task<Message> {
     use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, Scrollable};
     use iced::advanced::widget::operation::{Operation, Outcome};
     use iced::advanced::widget::Id;
     use iced::{Rectangle, Vector};
 
-    #[derive(Default)]
     struct Find {
+        ids: (Id, Id),
         feed: Option<(Rectangle, Rectangle)>,
         target: Option<Rectangle>,
     }
@@ -114,12 +120,12 @@ pub fn scroll_to_flashed() -> Task<Message> {
             operate(self);
         }
         fn scrollable(&mut self, id: Option<&Id>, bounds: Rectangle, content: Rectangle, _: Vector, _: &mut dyn Scrollable) {
-            if id == Some(&Id::from(crate::pages::chat_page::FEED)) {
+            if id == Some(&self.ids.0) {
                 self.feed = Some((bounds, content));
             }
         }
         fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-            if id == Some(&Id::from(JUMP_TARGET)) {
+            if id == Some(&self.ids.1) {
                 self.target = Some(bounds);
             }
         }
@@ -127,10 +133,11 @@ pub fn scroll_to_flashed() -> Task<Message> {
             let (Some((view, content)), Some(target)) = (self.feed, self.target) else { return Outcome::None };
             let room = (content.height - view.height).max(0.0);
             let from_top = (target.y - content.y - (view.height - target.height).max(0.0) / 2.0).clamp(0.0, room);
-            Outcome::Chain(Box::new(Scroll { from_bottom: room - from_top }))
+            Outcome::Chain(Box::new(Scroll { feed: self.ids.0.clone(), from_bottom: room - from_top }))
         }
     }
     struct Scroll {
+        feed: Id,
         from_bottom: f32,
     }
     impl Operation for Scroll {
@@ -138,13 +145,13 @@ pub fn scroll_to_flashed() -> Task<Message> {
             operate(self);
         }
         fn scrollable(&mut self, id: Option<&Id>, _: Rectangle, _: Rectangle, _: Vector, state: &mut dyn Scrollable) {
-            if id == Some(&Id::from(crate::pages::chat_page::FEED)) {
+            if id == Some(&self.feed) {
                 state.scroll_to(AbsoluteOffset { x: None, y: Some(self.from_bottom) });
             }
         }
     }
     // A moment first: the feed lays out the message (and any history put in front of it).
-    Task::perform(tokio::time::sleep(std::time::Duration::from_millis(40)), |_| ()).then(|()| iced::advanced::widget::operate(Find::default())).discard()
+    Task::perform(tokio::time::sleep(std::time::Duration::from_millis(40)), |_| ()).then(move |()| iced::advanced::widget::operate(Find { ids: (feed.clone(), jump.clone()), feed: None, target: None })).discard()
 }
 
 pub fn view<'a>(feed: Feed<'a>) -> El<'a> {
@@ -178,11 +185,11 @@ pub fn view<'a>(feed: Feed<'a>) -> El<'a> {
         for (k, m) in list[i..end].iter().enumerate() {
             let row = message(m, k == 0, &feed);
             // The message being jumped to carries an id, so `scroll_to_flashed` finds where it is.
-            out = out.push(if feed.flash == Some(m.id) { container(row).id(JUMP_TARGET).into() } else { row });
+            out = out.push(if feed.flash == Some(m.id) { container(row).id(feed.jump_id.clone()).into() } else { row });
         }
         i = end;
     }
-    scrollable(container(out).padding(Padding { top: 12.0, right: 14.0, bottom: 16.0, left: 8.0 }).width(Fill)).id(crate::pages::chat_page::FEED).anchor_bottom().height(Fill).style(thin_scroll).into()
+    scrollable(container(out).padding(Padding { top: 12.0, right: 14.0, bottom: 16.0, left: 8.0 }).width(Fill)).id(feed.feed_id.clone()).anchor_bottom().height(Fill).style(thin_scroll).into()
 }
 
 /// One message: its line(s), and the floating bar and menu that go with it.

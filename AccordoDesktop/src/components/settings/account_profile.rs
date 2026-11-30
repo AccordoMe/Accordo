@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! "Account Profile": avatar, name, role, email and username.
+//! "Account Profile": avatar, banner, name, role, email and username.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{button, column, container, row, stack, text, text_input, Row};
@@ -61,6 +61,33 @@ fn editor<'a>(value: &str, saving: bool) -> El<'a> {
     .into()
 }
 
+/// "Profile banner": what's across the top of the profile now, and changing it.
+fn banner_row<'a>(user: &'a User, banner: Option<&'a str>, saving: bool) -> El<'a> {
+    let (a, b) = crate::components::chat::user_profile::banner_colors(&user.username);
+    let strip: El = match crate::avatars::banner(banner) {
+        Some(crate::avatars::Pic::Raster(h)) => iced::widget::image(h).content_fit(iced::ContentFit::Cover).width(iced::Fill).height(60).border_radius(8.0).into(),
+        Some(crate::avatars::Pic::Vector(h)) => iced::widget::svg(h).content_fit(iced::ContentFit::Cover).width(iced::Fill).height(60).into(),
+        // None set (the colours the profile shows instead), or still loading.
+        None => container(iced::widget::space()).width(iced::Fill).height(60).style(move |_| iced::widget::container::Style { background: Some(gradient(a, b)), border: iced::Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }).into(),
+    };
+    let mut links = row![button(text(if banner.is_some() { "Change Banner" } else { "Upload Banner" }).size(11).font(BOLD).color(INDIGO_ICON)).padding(0).style(link_button).on_press_maybe((!saving).then(|| am(AvatarMsg::BannerUpload)))].spacing(10);
+    if banner.is_some() {
+        links = links.push(button(text("Remove").size(11).color(DANGER_TEXT)).padding(0).style(link_button).on_press_maybe((!saving).then(|| am(AvatarMsg::BannerRemove))));
+    }
+    container(
+        column![
+            row![text("Profile banner").size(12).font(SEMIBOLD).color(Color::WHITE), iced::widget::space().width(iced::Fill), links].align_y(Alignment::Center),
+            strip,
+            text(if saving { "Saving…" } else { "Across the top of your profile. Wide pictures work best (3:1, e.g. 1500×500)." }).size(11).color(TEXT_SECONDARY),
+        ]
+        .spacing(8),
+    )
+    .width(iced::Fill)
+    .padding([10, 14])
+    .style(crate::theme::soft_row)
+    .into()
+}
+
 /// One limit, compact: "Groups   3 / 50" with a thin bar; "No limit" (admins), "Not enabled"
 /// (0), or a size ("up to 500").
 fn limit_row<'a>(l: &crate::api::auth::AccountLimit) -> El<'a> {
@@ -83,7 +110,8 @@ fn limit_row<'a>(l: &crate::api::auth::AccountLimit) -> El<'a> {
     container(col).width(iced::Fill).padding([8, 14]).style(crate::theme::soft_row).into()
 }
 
-pub fn view<'a>(user: &'a User, editing: Option<&'a str>, saving: bool, limits: Vec<crate::api::auth::AccountLimit>) -> El<'a> {
+/// `banner`: the profile banner as the server has it, and whether a change is being saved.
+pub fn view<'a>(user: &'a User, editing: Option<&'a str>, saving: bool, banner: (Option<&'a str>, bool), limits: Vec<crate::api::auth::AccountLimit>) -> El<'a> {
     let camera = container(icon(icons::camera(), 11, Color::WHITE))
         .width(22)
         .height(22)
@@ -148,6 +176,7 @@ pub fn view<'a>(user: &'a User, editing: Option<&'a str>, saving: bool, limits: 
         column![
             header,
             editing.map(|v| editor(v, saving)).unwrap_or_else(|| iced::widget::space().height(0).into()),
+            banner_row(user, banner.0, banner.1),
             soft_row("Email", email),
             soft_row("Username", text(format!("@{}", user.username)).size(15).font(BOLD).color(Color::WHITE).into()),
             match user.orgs.first() {

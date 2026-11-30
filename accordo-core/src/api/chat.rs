@@ -98,6 +98,8 @@ pub struct UserInfo {
     pub username: String,
     pub display_name: String,
     pub avatar: Option<String>,
+    /// The wide picture across the top of their profile (profile only): a data URL or a link.
+    pub banner: Option<String>,
     pub discord_avatar: Option<String>,
     pub discord_id: Option<String>,
     pub discord_user_id: Option<String>,
@@ -298,8 +300,6 @@ pub struct CreateRoom {
     pub allowed_usernames: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_user_ids: Option<Vec<i64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_members: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_envelopes: Option<KeyEnvelopes>,
 }

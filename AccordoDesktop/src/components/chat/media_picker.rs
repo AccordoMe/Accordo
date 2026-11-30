@@ -95,7 +95,7 @@ fn tile<'a>(cache: &'a Cache, path: &str, w: f32, h: f32, on: ChatMsg) -> El<'a>
         .into()
 }
 
-pub fn gif_view<'a>(p: &'a GifPanel, cache: &'a Cache) -> El<'a> {
+pub fn gif_view<'a>(p: &'a GifPanel, cache: &'a Cache, search_id: iced::widget::Id) -> El<'a> {
     let gifs_on = p.enabled != Some(false);
     let tab = |t: GifTab, label: &'static str| -> El<'a> {
         let active = p.tab == t;
@@ -108,7 +108,7 @@ pub fn gif_view<'a>(p: &'a GifPanel, cache: &'a Cache) -> El<'a> {
     tabs = tabs.push(tab(GifTab::Stickers, "Stickers"));
     let header = row![tabs, space().width(Fill), button(icon(icons::x(), 14, MUTED)).padding(3).style(ghost(6.0, rgba(0xffffff, 0.06))).on_press(m(ChatMsg::ClosePanel))].align_y(Alignment::Center);
     let search = text_input(if p.tab == GifTab::Gifs { "Search GIFs" } else { "Search stickers" }, &p.query)
-        .id(GIF_SEARCH)
+        .id(search_id)
         .on_input(|q| m(ChatMsg::GifQuery(q)))
         .on_submit(m(ChatMsg::GifSearch))
         .size(13)
@@ -262,10 +262,11 @@ fn plus_view<'a>(modules: crate::modules::Modules, room_tools: bool) -> El<'a> {
 }
 
 /// `room_tools`: may start polls, quizzes and draws here (manage_room — the server checks the same).
-pub fn view<'a>(panel: &'a Panel, cache: &'a Cache, emoji: &'a super::emoji_picker::EmojiUi, modules: crate::modules::Modules, room_tools: bool) -> El<'a> {
+/// `gif_search`: the window's GIF search input (ViewIds).
+pub fn view<'a>(panel: &'a Panel, cache: &'a Cache, emoji: &'a super::emoji_picker::EmojiUi, modules: crate::modules::Modules, room_tools: bool, gif_search: iced::widget::Id) -> El<'a> {
     let inner = match panel {
         Panel::Emoji => super::emoji_picker::view(emoji, ChatMsg::InsertEmoji, Some(ChatMsg::ClosePanel)),
-        Panel::Gifs(p) => gif_view(p, cache),
+        Panel::Gifs(p) => gif_view(p, cache, gif_search),
         Panel::Plus => plus_view(modules, room_tools),
     };
     // Opaque: the pointer over the pop-up doesn't reach the messages under it.

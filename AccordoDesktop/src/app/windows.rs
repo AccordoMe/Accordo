@@ -24,18 +24,20 @@ impl App {
                 };
             }
             WindowMsg::FileDropped(id, path) => {
+                if self.is_chat_window(id) {
+                    return Task::done(Message::ChatWindow(id, chat_page::ChatMsg::AttachPath(path)));
+                }
                 if Some(id) == self.main_window {
                     return Task::done(Message::Chat(chat_page::ChatMsg::AttachPath(path)));
                 }
             }
             WindowMsg::Closed(id) => {
                 if Some(id) == self.main_window {
-                    // A chat key kept "until the app closes" goes now (after a crash: at the next start).
-                    if let Some((account, _)) = self.chat_key_keep().filter(|(_, k)| k.has_backup && k.lifetime == crate::e2ee::keystore::Lifetime::ThisRun) {
-                        let _ = crate::e2ee::keystore::delete(&account);
-                        tracing::info!("chat key: deleted from this computer as the app closes");
-                    }
-                    return iced::exit();
+                    return self.main_window_closed();
+                }
+                if self.is_chat_window(id) {
+                    self.chat_window_closed(id);
+                    return Task::none();
                 }
                 if self.devtools.window == Some(id) {
                     self.devtools.window = None;
@@ -46,15 +48,26 @@ impl App {
                     return self.save_store();
                 }
             }
-            WindowMsg::Blurred(id) => {
-                // Going to the developer tools isn't stepping away.
-                if self.store.hide_on_blur && Some(id) == self.main_window && self.devtools.window.is_none() {
-                    return self.hide();
+            WindowMsg::Focus(id, on) => {
+                if Some(id) == self.main_window || self.is_chat_window(id) {
+                    self.focused = on;
+                    if on && self.hidden && self.hidden_by_blur {
+                        // Only moved to another Accordo window: not stepping away after all.
+                        self.hidden = false;
+                        self.hidden_locked = false;
+                        self.hidden_by_blur = false;
+                    }
+                    // Going to the developer tools isn't stepping away.
+                    if !on && self.store.hide_on_blur && self.devtools.window.is_none() && !self.hidden {
+                        self.hidden_by_blur = true;
+                        return self.hide();
+                    }
                 }
             }
             WindowMsg::Unhide => {
                 self.hidden = false;
                 self.hidden_locked = false;
+                self.hidden_by_blur = false;
             }
             WindowMsg::FocusNext(back) => return if back { operation::focus_previous() } else { operation::focus_next() },
         }

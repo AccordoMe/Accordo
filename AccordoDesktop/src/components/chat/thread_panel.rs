@@ -44,9 +44,10 @@ impl Thread {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn view<'a>(t: &'a Thread, rights: Rights, menu: Option<(i64, MenuKind)>, members: &'a [UserInfo], encrypted: bool, locked: Option<&'a str>, media: &'a crate::media::Cache, clock: u64, emoji: &'a super::emoji_picker::EmojiUi, cards: CardRefs<'a>) -> El<'a> {
+/// `input_id`: the window's thread input (ViewIds).
+pub fn view<'a>(input_id: iced::widget::Id, t: &'a Thread, rights: Rights, menu: Option<(i64, MenuKind)>, members: &'a [UserInfo], encrypted: bool, locked: Option<&'a str>, media: &'a crate::media::Cache, clock: u64, emoji: &'a super::emoji_picker::EmojiUi, cards: CardRefs<'a>) -> El<'a> {
     let rights = Rights { threads: false, ..rights };
-    let feed = Feed { messages: None, loading: false, rights, menu, members, flash: None, media, clock, emoji, cheques: cards.0, explorers: cards.1, wallets: cards.2, invoices: cards.3, me_name: cards.4, fund: cards.5, conceal: false, polls: None, private: encrypted, playing: None };
+    let feed = Feed { feed_id: iced::widget::Id::unique(), jump_id: iced::widget::Id::unique(), messages: None, loading: false, rights, menu, members, flash: None, media, clock, emoji, cheques: cards.0, explorers: cards.1, wallets: cards.2, invoices: cards.3, me_name: cards.4, fund: cards.5, conceal: false, polls: None, private: encrypted, playing: None };
     let mut title = row![icon(icons::message_square_text(), 17, INDIGO_ICON), text("Thread").size(15).font(BOLD).color(Color::WHITE)].spacing(8).align_y(Alignment::Center);
     if encrypted {
         title = title.push(icon(icons::lock(), 12, GREEN));
@@ -88,7 +89,7 @@ pub fn view<'a>(t: &'a Thread, rights: Rights, menu: Option<(i64, MenuKind)>, me
         container(
             row![
                 text_input("Reply in thread…", &t.draft)
-                    .id(THREAD_INPUT)
+                    .id(input_id)
                     .on_input(|v| Message::Chat(ChatMsg::ThreadDraft(v)))
                     .on_submit(Message::Chat(ChatMsg::ThreadSend))
                     .size(13.5)

@@ -10,7 +10,7 @@ use crate::components::chat::{display, timestamp};
 use crate::components::ui::{hline, icon, El};
 use crate::icons;
 use crate::pages::chat_page::ChatMsg;
-use crate::pages::chat_search::{self, Hint, Item, Key, RoomIndex, Search, SearchMsg, MAX_MESSAGES, MAX_RESULTS, SEARCH_INPUT};
+use crate::pages::chat_search::{self, Hint, Item, Key, RoomIndex, Search, SearchMsg, MAX_MESSAGES, MAX_RESULTS};
 use crate::theme::*;
 
 fn msg(m: SearchMsg) -> Message {
@@ -19,7 +19,8 @@ fn msg(m: SearchMsg) -> Message {
 
 /// `encrypted`: the chat is end-to-end encrypted (the server never sees the search); `me`: the
 /// signed-in username (`from:me`).
-pub fn view<'a>(s: &'a Search, index: Option<&'a RoomIndex>, encrypted: bool, me: &str) -> El<'a> {
+/// `input_id`: the window's search input (ViewIds).
+pub fn view<'a>(input_id: iced::widget::Id, s: &'a Search, index: Option<&'a RoomIndex>, encrypted: bool, me: &str) -> El<'a> {
     let parsed = chat_search::parse(&s.query, me);
     let suggestions = chat_search::suggestions(&s.query, index, me);
 
@@ -27,7 +28,7 @@ pub fn view<'a>(s: &'a Search, index: Option<&'a RoomIndex>, encrypted: bool, me
     let mut field = row![
         icon(icons::search(), 15, MUTED),
         text_input("Search — try from: has: before:", &s.query)
-            .id(SEARCH_INPUT)
+            .id(input_id)
             .on_input(|v| msg(SearchMsg::Query(v)))
             .on_submit(msg(SearchMsg::Submit))
             .size(13.5)

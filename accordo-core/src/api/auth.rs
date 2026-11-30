@@ -315,6 +315,19 @@ pub async fn update_profile(api: Api, update: ProfileUpdate) -> ApiResult<User> 
     api.put("/api/auth/profile", &update).await
 }
 
+/// What the banner is now (None: none).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct BannerReply {
+    pub banner: Option<String>,
+}
+
+/// The profile's banner (PUT /api/auth/profile/banner): a data URL or an https link; "" removes it.
+/// Only the public profile shows it (`chat::get_user_profile`), not /me.
+pub async fn set_banner(api: Api, banner: String) -> ApiResult<BannerReply> {
+    api.put("/api/auth/profile/banner", &json!({ "banner": banner })).await
+}
+
 pub async fn patch_data(api: Api, data: Value) -> ApiResult<User> {
     api.patch("/api/auth/data", &json!({ "data": data })).await
 }

@@ -181,6 +181,59 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                         app.chat.rooms.loaded = true;
                         tasks.push(Task::done(Message::Chat(ChatMsg::OpenRoom("group:teaser".into()))));
                     }
+                    // ACCORDO_LAYER=security: a made-up encrypted group and its Room Security window — a
+                    // member verified, one whose key changed, one awaiting approval, one with no key.
+                    // The pins live in memory only (no account: nothing is written).
+                    Ok("security") => {
+                        use crate::api::chat::{ChatRoomItem, KeyEnvelope, UserInfo};
+                        use crate::components::chat::room_security::SecurityMsg;
+                        use crate::e2ee::crypto::DeviceKeypair;
+                        let me = app.chat.me_id;
+                        let mine = DeviceKeypair::generate();
+                        let other: Vec<DeviceKeypair> = (0..4).map(|_| DeviceKeypair::generate()).collect();
+                        let u = |id: i64, name: &str, key: Option<&str>| UserInfo { id, username: name.into(), e2ee_public_key: key.map(str::to_string), ..Default::default() };
+                        let users = vec![
+                            u(me, &app.chat.me_name, Some(&mine.public_jwk)),
+                            u(2, "alina", Some(&other[0].public_jwk)),
+                            u(3, "bob", Some(&other[1].public_jwk)),
+                            u(4, "carol", Some(&other[2].public_jwk)),
+                            u(5, "dave", None),
+                        ];
+                        let mut keys = crate::e2ee::rooms::RoomKeys::new(me, String::new());
+                        keys.set_keypair(Some(mine));
+                        keys.trusts(2, &other[0].public_jwk);
+                        keys.set_verified(2, true);
+                        keys.trusts(3, &other[3].public_jwk); // bob's old key, then his new one
+                        keys.trusts(3, &other[1].public_jwk);
+                        app.chat.keys = keys;
+                        let env = |id: i64| (id.to_string(), KeyEnvelope { envelope: "demo".into(), wrapped_by: me, wrapper_public_key: None });
+                        let key = "group:security".to_string();
+                        app.chat.rooms.rooms.push(ChatRoomItem {
+                            room_key: key.clone(),
+                            chat_type: "group".into(),
+                            title: "Ghost Secret Room".into(),
+                            created_by: Some(me),
+                            is_member: Some(true),
+                            allowed_user_ids: vec![me, 2, 3, 4, 5],
+                            allowed_users: users,
+                            key_envelopes: Some([env(me), env(2), env(3)].into_iter().collect()),
+                            ..Default::default()
+                        });
+                        app.chat.rooms.loaded = true;
+                        app.chat.pending_admissions.insert(key.clone(), vec![4]);
+                        app.chat.view.selected = Some(key);
+                        tasks.push(Task::done(Message::Chat(ChatMsg::Security(SecurityMsg::Open))));
+                        if std::env::var("ACCORDO_EXPAND").is_ok() {
+                            tasks.push(Task::done(Message::Chat(ChatMsg::Security(SecurityMsg::Fingerprint(2)))));
+                        }
+                        if std::env::var("ACCORDO_SCROLL").as_deref() == Ok("end") {
+                            use crate::components::chat::room_security::SCROLL_ID;
+                            tasks.push(
+                                Task::perform(tokio::time::sleep(Duration::from_millis(600)), |_| ())
+                                    .then(|_| iced::widget::operation::snap_to(SCROLL_ID, iced::widget::operation::RelativeOffset { x: 0.0, y: 1.0 })),
+                            );
+                        }
+                    }
                     // "Join with a link": the paste step, or (made-up room, no network) the request.
                     Ok(l @ ("joinlink" | "joinrequest")) => {
                         use crate::components::chat::join_invite::JoinMsg as J;
@@ -219,7 +272,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                             ..Default::default()
                         };
                         app.chat.rooms.rooms.push(room);
-                        app.chat.selected = Some("group:demo".into());
+                        app.chat.view.selected = Some("group:demo".into());
                         app.chat.pending_admissions.insert("group:demo".into(), vec![3]);
                         let tab = match l { "members" => Tab::Members, "settingstab" => Tab::Settings, _ => Tab::General };
                         tasks.push(Task::done(Message::Chat(ChatMsg::OpenManage(tab))));
@@ -250,7 +303,7 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                         ];
                         let room = ChatRoomItem { room_key: "demo".into(), chat_type: "group".into(), title: "OTC desk".into(), is_member: Some(true), created_by: Some(0), allowed_user_ids: vec![0, 2, 3], allowed_users: users, settings: Some(serde_json::from_value(serde_json::json!({"roles": [{"id": "r1", "name": "Trader", "color": "#38bdf8"}], "member_roles": {"2": "r1"}})).unwrap_or_default()), ..Default::default() };
                         app.chat.rooms.rooms.push(room);
-                        app.chat.selected = Some("demo".into());
+                        app.chat.view.selected = Some("demo".into());
                         let mut feed = vec![a.clone(), b.clone(), c, d];
                         if matches!(l, "media" | "plus" | "time") {
                             // A made-up picture (a gradient), a file and a countdown.
@@ -342,7 +395,14 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                             "emoji" => then.push(Message::Chat(ChatMsg::OpenEmoji)),
                             "react" => then.push(Message::Chat(ChatMsg::Menu(3, MenuKind::React))),
                             "profile" | "profileroom" | "profilekey" => {
-                                let alina = app.chat.rooms.rooms.last().and_then(|r| r.allowed_users.get(1).cloned()).unwrap_or_default();
+                                let mut alina = app.chat.rooms.rooms.last().and_then(|r| r.allowed_users.get(1).cloned()).unwrap_or_default();
+                                // ACCORDO_BANNER=1: a made-up banner picture on her profile.
+                                if std::env::var_os("ACCORDO_BANNER").is_some() {
+                                    let img = image::RgbImage::from_fn(1500, 500, |x, y| image::Rgb([(40 + x * 180 / 1500) as u8, (20 + y * 60 / 500) as u8, (120 + (x + y) % 120) as u8]));
+                                    let mut jpg = Vec::new();
+                                    let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 85).encode_image(&img);
+                                    alina.banner = Some(crate::media::data_url("image/jpeg", &jpg));
+                                }
                                 then.push(Message::Chat(ChatMsg::OpenProfile(Box::new(alina))));
                                 let tab = match l {
                                     "profileroom" => Some(crate::components::chat::user_profile::Tab::Room),
@@ -478,13 +538,13 @@ fn selftest(app: &mut App) -> Task<Message> {
         return open.chain(Task::perform(tokio::time::sleep(Duration::from_secs(3)), |_| Message::Shoot));
     }
     let count = |kind| chat.rooms.rooms.iter().filter(|r| display::kind(r) == kind).count();
-    let feed = chat.selected.as_ref().and_then(|k| chat.messages.get(k)).map(Vec::len);
+    let feed = chat.view.selected.as_ref().and_then(|k| chat.messages.get(k)).map(Vec::len);
     let encrypted_previews = chat.rooms.rooms.iter().filter(|r| r.last_message.as_deref().is_some_and(display::looks_encrypted)).count();
     if ROUND.load(std::sync::atomic::Ordering::SeqCst) == 2 {
         let t = Task::done(Message::Chat(ChatMsg::OpenBrowse));
         return t.chain(Task::perform(tokio::time::sleep(Duration::from_secs(3)), |_| Message::Shoot));
     }
-    let catalog = chat.browse.as_ref().and_then(|b| b.results.as_ref()).map(|c| (c.total, c.rooms.len()));
+    let catalog = chat.view.browse.as_ref().and_then(|b| b.results.as_ref()).map(|c| (c.total, c.rooms.len()));
     eprintln!("SELFTEST public_catalog(total, listed)={catalog:?}");
     if let Some(s) = &app.session {
         eprintln!("SELFTEST can_create_public_rooms={} is_admin={}", s.user.can_create_public_rooms, s.user.is_admin);

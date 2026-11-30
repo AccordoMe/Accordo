@@ -102,7 +102,7 @@ impl App {
         use crate::components::time_picker::{Purpose, State, TimeMsg};
         match m {
             TimeMsg::Open(purpose, at) => {
-                self.chat.panel = None;
+                self.chat.view.panel = None;
                 self.time_picker = Some(State::new(purpose, at));
                 Task::none()
             }
@@ -119,7 +119,7 @@ impl App {
                 let (purpose, style) = (st.purpose, st.style);
                 self.time_picker = None;
                 match purpose {
-                    Purpose::Chat => Task::done(Message::Chat(chat_page::ChatMsg::InsertTime(crate::components::chat::timestamp::token(at, style)))),
+                    Purpose::Chat => Task::done(self.to_chat(chat_page::ChatMsg::InsertTime(crate::components::chat::timestamp::token(at, style)))),
                     Purpose::ChequeExpiry => Task::done(Message::Cheques(ChequesMsg::Expiry(Duration::At(at)))),
                     Purpose::InvoiceDue => Task::done(Message::Invoices(InvoicesMsg::Due(Duration::At(at)))),
                     #[cfg(feature = "crowdfund")]
@@ -148,7 +148,7 @@ impl App {
                 // A hidden section's tab: the first one that's on (none on: nothing to attach).
                 let modules = self.modules();
                 let Some(tab) = std::iter::once(tab).chain(TABS).find(|t| modules.shown(t.module())) else { return Task::none() };
-                self.chat.panel = None;
+                self.chat.view.panel = None;
                 self.attach = Some(State::new(tab));
                 // Fresh lists every time it opens (shown at once if they're cached).
                 return Task::batch([self.load_list(ListKind::MyCheques), self.load_list(ListKind::MyInvoices), self.load_shareables(), operation::focus(crate::components::chat::attach_picker::SEARCH)]);
@@ -166,7 +166,7 @@ impl App {
             }
             AttachMsg::Pick(kind, item) => {
                 self.attach = None;
-                return Task::done(Message::Chat(chat_page::ChatMsg::AttachFinance(kind, item)));
+                return Task::done(self.to_chat(chat_page::ChatMsg::AttachFinance(kind, item)));
             }
             other => {
                 if let Some(a) = self.attach.as_mut() {

@@ -9,14 +9,14 @@ use std::sync::Arc;
 use iced::Task;
 use serde_json::json;
 
-use super::chat_page::{room_keys, ChatMsg, State, COMPOSER};
+use super::chat_page::{room_keys, ChatMsg, State};
 use crate::api::chat::{self, ChatMessageItem, SendMessage};
 use crate::api::client::{Api, ApiError};
 use crate::api::gifs::{self, GifAttachment, GifItem, Kind, GIF_MEDIA_PATH};
 use crate::api::stickers::{self, StickerAttachment, StickerPack, STICKER_PATH};
 use crate::app::Message;
 use crate::components::chat::display;
-use crate::components::chat::media_picker::{still_key, GifPanel, GifTab, Panel, GIF_SEARCH};
+use crate::components::chat::media_picker::{still_key, GifPanel, GifTab, Panel};
 use crate::e2ee::rooms;
 use crate::media::{self, Frames, PendingFile};
 
@@ -62,10 +62,10 @@ pub fn want(state: &mut State, api: &Api) -> Task<Message> {
     };
 
     let mut shown: Vec<ChatMessageItem> = Vec::new();
-    if let Some(feed) = state.selected.as_ref().and_then(|k| state.messages.get(k)) {
+    if let Some(feed) = state.view.selected.as_ref().and_then(|k| state.messages.get(k)) {
         shown.extend(feed.iter().rev().take(60).cloned());
     }
-    if let Some(t) = &state.thread {
+    if let Some(t) = &state.view.thread {
         shown.extend(t.root.iter().cloned());
         shown.extend(t.replies.iter().cloned());
     }
@@ -99,7 +99,7 @@ pub fn want(state: &mut State, api: &Api) -> Task<Message> {
     }
 
     // The full view.
-    if let Some(id) = state.lightbox {
+    if let Some(id) = state.view.lightbox {
         let data = crate::pages::chat_actions::find(state, id)
             .and_then(|m| m.attachment_data.as_ref())
             .and_then(|a| a.get("file_data"))
@@ -122,7 +122,7 @@ pub fn want(state: &mut State, api: &Api) -> Task<Message> {
 
     // Picker tiles: first frames only.
     let mut tiles: Vec<(String, u32)> = Vec::new();
-    if let Some(Panel::Gifs(p)) = &state.panel {
+    if let Some(Panel::Gifs(p)) = &state.view.panel {
         if let Some(items) = &p.items {
             tiles.extend(items.iter().map(|g| (g.preview.clone(), TILE_PX)));
         }
@@ -142,7 +142,7 @@ pub fn want(state: &mut State, api: &Api) -> Task<Message> {
     }
 
     // The thumbnail of the file waiting to be sent.
-    if let Some(f) = state.pending_file.as_ref().filter(|f| f.is_image) {
+    if let Some(f) = state.view.pending_file.as_ref().filter(|f| f.is_image) {
         let data = f.data_url.clone();
         want_one(state, "pending".into(), Box::new(move || {
             Task::perform(
@@ -158,7 +158,7 @@ pub fn want(state: &mut State, api: &Api) -> Task<Message> {
     // Cheque cards: the server's copy and the claim history, once per session.
     let mut cheque_ids: Vec<String> = Vec::new();
     let mut cheque_live = false;
-    if let Some(feed) = state.selected.as_ref().and_then(|k| state.messages.get(k)) {
+    if let Some(feed) = state.view.selected.as_ref().and_then(|k| state.messages.get(k)) {
         for m in feed.iter().rev().take(60).filter(|m| m.message_type == "cheque") {
             let Some(data) = m.attachment_data.as_ref().filter(|a| a.get("encrypted").is_none()) else { continue };
             if let Some(id) = crate::components::chat::cheque_card::cheque_id(data) {
@@ -180,7 +180,7 @@ pub fn want(state: &mut State, api: &Api) -> Task<Message> {
     }
     // Campaign and drop cards: loaded once per session (Refresh on the card loads again).
     let mut fund: Vec<(bool, String)> = Vec::new();
-    if let Some(feed) = state.selected.as_ref().and_then(|k| state.messages.get(k)) {
+    if let Some(feed) = state.view.selected.as_ref().and_then(|k| state.messages.get(k)) {
         for m in feed.iter().rev().take(60).filter(|m| matches!(m.message_type.as_str(), "campaign" | "drop")) {
             let Some(data) = m.attachment_data.as_ref().filter(|a| a.get("encrypted").is_none()) else { continue };
             if m.message_type == "campaign" {
@@ -209,7 +209,7 @@ pub fn want(state: &mut State, api: &Api) -> Task<Message> {
     }
     // Invoice cards: the same, once per session.
     let mut invoice_ids: Vec<String> = Vec::new();
-    if let Some(feed) = state.selected.as_ref().and_then(|k| state.messages.get(k)) {
+    if let Some(feed) = state.view.selected.as_ref().and_then(|k| state.messages.get(k)) {
         for m in feed.iter().rev().take(60).filter(|m| m.message_type == "invoice") {
             let Some(data) = m.attachment_data.as_ref().filter(|a| a.get("encrypted").is_none()) else { continue };
             if let Some(id) = crate::components::chat::invoice_card::invoice_id(data) {
@@ -231,7 +231,7 @@ pub fn want(state: &mut State, api: &Api) -> Task<Message> {
     };
     #[cfg(not(feature = "drops"))]
     let drops_live = false;
-    state.live_times = cheque_live || drops_live || state.selected.as_ref().and_then(|k| state.messages.get(k)).is_some_and(|f| f.iter().rev().take(60).any(|m| crate::components::chat::timestamp::is_live(&m.content)));
+    state.live_times = cheque_live || drops_live || state.view.selected.as_ref().and_then(|k| state.messages.get(k)).is_some_and(|f| f.iter().rev().take(60).any(|m| crate::components::chat::timestamp::is_live(&m.content)));
     Task::batch(jobs)
 }
 
@@ -308,22 +308,22 @@ pub fn load_cheque_claims(state: &mut State, api: &Api, id: &str) -> Task<Messag
 }
 
 pub fn attach(state: &mut State, path: PathBuf) -> Task<Message> {
-    if state.selected.is_none() {
+    if state.view.selected.is_none() {
         return Task::none();
     }
-    state.attaching = true;
+    state.view.attaching = true;
     Task::perform(media::read_attachment(path), |r| done(MediaResult::Attached(r)))
 }
 
 pub fn clear_attachment(state: &mut State) {
-    state.pending_file = None;
-    state.pending_finance = None;
+    state.view.pending_file = None;
+    state.view.pending_finance = None;
     state.media.forget("pending");
 }
 
 /// The attachment of the message being sent: the file as the web sends it, sealed in private rooms.
 pub fn file_payload(state: &mut State, room_key: &str) -> Result<Option<(String, serde_json::Value)>, String> {
-    let Some(f) = state.pending_file.clone() else { return Ok(None) };
+    let Some(f) = state.view.pending_file.clone() else { return Ok(None) };
     let data = json!({ "file_name": f.name, "file_size": f.size, "file_type": f.mime, "file_data": f.data_url });
     Ok(Some((f.message_type().to_string(), seal(state, room_key, data)?)))
 }
@@ -331,7 +331,7 @@ pub fn file_payload(state: &mut State, room_key: &str) -> Result<Option<(String,
 /// The picked cheque / invoice: its record as the attachment (sealed in private rooms), as the
 /// web sends it.
 pub fn finance_payload(state: &mut State, room_key: &str) -> Result<Option<(String, serde_json::Value)>, String> {
-    let Some((kind, v)) = state.pending_finance.clone() else { return Ok(None) };
+    let Some((kind, v)) = state.view.pending_finance.clone() else { return Ok(None) };
     Ok(Some((kind.message_type().to_string(), seal(state, room_key, v)?)))
 }
 
@@ -345,9 +345,9 @@ pub fn seal(state: &mut State, room_key: &str, data: serde_json::Value) -> Resul
 
 /// A GIF or sticker: no text, the attachment sealed in private rooms (handleSendMedia).
 pub fn send_media(state: &mut State, api: &Api, kind: &str, data: serde_json::Value) -> Result<Task<Message>, String> {
-    let Some(room_id) = state.selected.clone() else { return Ok(Task::none()) };
+    let Some(room_id) = state.view.selected.clone() else { return Ok(Task::none()) };
     let sealed = seal(state, &room_id, data)?;
-    state.panel = None;
+    state.view.panel = None;
     let body = SendMessage { room_id: Some(room_id), content: Some(String::new()), message_type: Some(kind.into()), attachment_data: Some(sealed), ..Default::default() };
     Ok(Task::perform(chat::send_message(api.clone(), body), |r| Message::Chat(ChatMsg::Sent(r.map(Box::new)))))
 }
@@ -363,7 +363,7 @@ pub fn send_sticker(state: &mut State, api: &Api, s: &StickerAttachment) -> Resu
 
 /// A file or picture of a message into Downloads.
 pub fn save(state: &mut State, id: i64) -> Task<Message> {
-    state.menu = None;
+    state.view.menu = None;
     let Some(m) = crate::pages::chat_actions::find(state, id) else { return Task::none() };
     let Some(a) = m.attachment_data.as_ref().filter(|a| a.get("encrypted").is_none()) else {
         state.notices.push("This file can't be opened on this computer.".into());
@@ -380,28 +380,28 @@ pub fn save(state: &mut State, id: i64) -> Task<Message> {
 // ── the pickers ──
 
 pub fn open_emoji(state: &mut State) {
-    state.panel = match state.panel {
+    state.view.panel = match state.view.panel {
         Some(Panel::Emoji) => None,
         _ => Some(Panel::Emoji),
     };
 }
 
 pub fn open_gifs(state: &mut State, api: &Api) -> Task<Message> {
-    if matches!(state.panel, Some(Panel::Gifs(_))) {
-        state.panel = None;
+    if matches!(state.view.panel, Some(Panel::Gifs(_))) {
+        state.view.panel = None;
         return Task::none();
     }
-    state.panel = Some(Panel::Gifs(GifPanel::new()));
+    state.view.panel = Some(Panel::Gifs(GifPanel::new()));
     Task::batch([
         Task::perform(gifs::status(api.clone()), |s| done(MediaResult::GifStatus(s.enabled))),
         Task::perform(stickers::packs(api.clone()), |r| done(MediaResult::Packs(r))),
-        iced::widget::operation::focus(GIF_SEARCH),
+        iced::widget::operation::focus(state.view.ids.gif_search.clone()),
     ])
 }
 
 /// Trending, or results for the query, for the open tab (from `offset`).
 pub fn load_gifs(state: &mut State, api: &Api, offset: i64) -> Task<Message> {
-    let Some(Panel::Gifs(p)) = state.panel.as_mut() else { return Task::none() };
+    let Some(Panel::Gifs(p)) = state.view.panel.as_mut() else { return Task::none() };
     if p.enabled == Some(false) {
         p.items = Some(vec![]);
         return Task::none();
@@ -435,13 +435,13 @@ pub fn on_result(state: &mut State, result: MediaResult, api: &Api) -> (Task<Mes
             Task::none()
         }
         MediaResult::Attached(r) => {
-            state.attaching = false;
+            state.view.attaching = false;
             match r {
                 Ok(f) => {
                     state.media.forget("pending");
-                    state.pending_finance = None;
-                    state.pending_file = Some(f);
-                    return (iced::widget::operation::focus(COMPOSER), None);
+                    state.view.pending_finance = None;
+                    state.view.pending_file = Some(f);
+                    return (iced::widget::operation::focus(state.view.ids.composer.clone()), None);
                 }
                 Err(e) => error = Some(e),
             }
@@ -455,7 +455,7 @@ pub fn on_result(state: &mut State, result: MediaResult, api: &Api) -> (Task<Mes
             Task::none()
         }
         MediaResult::GifStatus(enabled) => {
-            if let Some(Panel::Gifs(p)) = state.panel.as_mut() {
+            if let Some(Panel::Gifs(p)) = state.view.panel.as_mut() {
                 p.enabled = Some(enabled);
                 if !enabled {
                     p.tab = GifTab::Stickers;
@@ -464,13 +464,13 @@ pub fn on_result(state: &mut State, result: MediaResult, api: &Api) -> (Task<Mes
             load_gifs(state, api, 0)
         }
         MediaResult::Packs(r) => {
-            if let Some(Panel::Gifs(p)) = state.panel.as_mut() {
+            if let Some(Panel::Gifs(p)) = state.view.panel.as_mut() {
                 p.packs = Some(r.unwrap_or_default());
             }
             Task::none()
         }
         MediaResult::Gifs(tab, query, offset, r) => {
-            if let Some(Panel::Gifs(p)) = state.panel.as_mut() {
+            if let Some(Panel::Gifs(p)) = state.view.panel.as_mut() {
                 if p.tab == tab && p.query.trim() == query {
                     p.loading_more = false;
                     match r {

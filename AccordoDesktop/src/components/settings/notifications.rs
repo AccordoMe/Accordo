@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! "Notifications" (NotificationsCard.tsx): per-device switches.
+//! "Notifications" (NotificationsCard.tsx): per-device switches, kept in the app's store; the
+//! notifications themselves are src/system/notify.rs.
 
 use iced::widget::{column, container, row, space, text, toggler};
 use iced::{Alignment, Color, Fill};
@@ -8,11 +9,12 @@ use super::card;
 use crate::app::Message;
 use crate::components::ui::El;
 use crate::icons;
-use crate::pages::settings_page::{SettingsMsg, State};
+use crate::pages::settings_page::SettingsMsg;
 use crate::theme::*;
 
-pub fn view(state: &State) -> El<'_> {
-    let switch_row = |title: &'static str, detail: &'static str, on: bool, msg: fn(bool) -> SettingsMsg| -> El<'_> {
+/// (sounds, notifications, message text)
+pub fn view<'a>((sounds, notifications, preview): (bool, bool, bool)) -> El<'a> {
+    let switch_row = |title: &'static str, detail: &'static str, on: bool, msg: fn(bool) -> SettingsMsg| -> El<'a> {
         container(
             row![
                 column![text(title).size(13).font(BOLD).color(Color::WHITE), text(detail).size(12).color(TEXT_SECONDARY).line_height(1.4)].spacing(2).width(Fill),
@@ -32,9 +34,9 @@ pub fn view(state: &State) -> El<'_> {
         Some(text("this device").size(12).color(TEXT_SECONDARY).into()),
         false,
         column![
-            switch_row("Sounds", "A short chime for direct messages, mentions and payments.", state.sounds, SettingsMsg::Sounds),
-            switch_row("System notifications", "Pop-ups from your desktop while Accordo is in the background.", state.system_notifications, SettingsMsg::SystemNotifications),
-            switch_row("Show message text", "Off: notifications only say \"New message\".", state.preview, SettingsMsg::Preview),
+            switch_row("System notifications", "Pop-ups for direct messages and mentions while Accordo isn't in front — or is in the tray.", notifications, SettingsMsg::SystemNotifications),
+            switch_row("Sounds", "The desktop's message sound with each notification.", sounds, SettingsMsg::Sounds),
+            switch_row("Show message text", "Off: notifications only say \"New message\".", preview, SettingsMsg::Preview),
             space().height(0),
         ]
         .spacing(10)

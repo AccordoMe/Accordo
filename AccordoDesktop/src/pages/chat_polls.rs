@@ -32,7 +32,7 @@ fn private(state: &State, room: &str) -> bool {
 
 /// Loads the polls on screen that aren't loaded yet.
 pub fn want(state: &mut State, api: &Api) -> Task<Message> {
-    let Some(feed) = state.selected.as_ref().and_then(|k| state.messages.get(k)) else { return Task::none() };
+    let Some(feed) = state.view.selected.as_ref().and_then(|k| state.messages.get(k)) else { return Task::none() };
     let ids: Vec<i64> = feed.iter().rev().take(60).filter(|m| m.message_type == "poll" && m.id > 0).map(|m| m.id).filter(|id| !state.polls.contains_key(id)).collect();
     let mut jobs = Vec::new();
     for id in ids {
@@ -81,39 +81,39 @@ fn sealed(state: &mut State, room: &str, text: &str, attachment: Option<serde_js
 pub fn update(state: &mut State, m: PollMsg, api: &Api) -> (Task<Message>, Option<String>) {
     match m {
         PollMsg::New(quiz) => {
-            state.panel = None;
-            state.poll_form = Some(PollForm::new(quiz));
+            state.view.panel = None;
+            state.view.poll_form = Some(PollForm::new(quiz));
         }
         PollMsg::NewDraw => {
-            state.panel = None;
-            state.draw_form = Some(DrawForm::default());
+            state.view.panel = None;
+            state.view.draw_form = Some(DrawForm::default());
         }
         PollMsg::CloseForm => {
-            state.poll_form = None;
-            state.draw_form = None;
+            state.view.poll_form = None;
+            state.view.draw_form = None;
         }
         PollMsg::Kind(quiz) => {
-            if let Some(f) = state.poll_form.as_mut() {
+            if let Some(f) = state.view.poll_form.as_mut() {
                 f.quiz = quiz;
             }
         }
         PollMsg::Question(v) => {
-            if let Some(f) = state.poll_form.as_mut() {
+            if let Some(f) = state.view.poll_form.as_mut() {
                 f.question = v.chars().take(300).collect();
             }
         }
         PollMsg::Answer(i, v) => {
-            if let Some(a) = state.poll_form.as_mut().and_then(|f| f.answers.get_mut(i)) {
+            if let Some(a) = state.view.poll_form.as_mut().and_then(|f| f.answers.get_mut(i)) {
                 a.1 = v.chars().take(120).collect();
             }
         }
         PollMsg::AddAnswer => {
-            if let Some(f) = state.poll_form.as_mut() {
+            if let Some(f) = state.view.poll_form.as_mut() {
                 f.add();
             }
         }
         PollMsg::RemoveAnswer(i) => {
-            if let Some(f) = state.poll_form.as_mut().filter(|f| f.answers.len() > 2 && i < f.answers.len()) {
+            if let Some(f) = state.view.poll_form.as_mut().filter(|f| f.answers.len() > 2 && i < f.answers.len()) {
                 let (id, _) = f.answers.remove(i);
                 if f.correct.as_deref() == Some(id.as_str()) {
                     f.correct = None;
@@ -121,32 +121,32 @@ pub fn update(state: &mut State, m: PollMsg, api: &Api) -> (Task<Message>, Optio
             }
         }
         PollMsg::Correct(i) => {
-            if let Some(f) = state.poll_form.as_mut() {
+            if let Some(f) = state.view.poll_form.as_mut() {
                 f.correct = f.answers.get(i).map(|a| a.0.clone());
             }
         }
         PollMsg::Explanation(v) => {
-            if let Some(f) = state.poll_form.as_mut() {
+            if let Some(f) = state.view.poll_form.as_mut() {
                 f.explanation = v.chars().take(400).collect();
             }
         }
         PollMsg::Multiple(v) => {
-            if let Some(f) = state.poll_form.as_mut() {
+            if let Some(f) = state.view.poll_form.as_mut() {
                 f.multiple = v;
             }
         }
         PollMsg::Anonymous(v) => {
-            if let Some(f) = state.poll_form.as_mut() {
+            if let Some(f) = state.view.poll_form.as_mut() {
                 f.anonymous = v;
             }
         }
         PollMsg::Deadline(h) => {
-            if let Some(f) = state.poll_form.as_mut() {
+            if let Some(f) = state.view.poll_form.as_mut() {
                 f.deadline = h;
             }
         }
         PollMsg::Post => {
-            let (Some(room), Some(f)) = (state.selected.clone(), state.poll_form.as_ref()) else { return (Task::none(), None) };
+            let (Some(room), Some(f)) = (state.view.selected.clone(), state.view.poll_form.as_ref()) else { return (Task::none(), None) };
             if f.busy || f.blocker().is_some() {
                 return (Task::none(), None);
             }
@@ -162,29 +162,29 @@ pub fn update(state: &mut State, m: PollMsg, api: &Api) -> (Task<Message>, Optio
                 Ok(v) => v,
                 Err(e) => return (Task::none(), Some(e)),
             };
-            if let Some(f) = state.poll_form.as_mut() {
+            if let Some(f) = state.view.poll_form.as_mut() {
                 f.busy = true;
             }
             let body = SendMessage { room_id: Some(room), content: Some(text), message_type: Some("poll".into()), attachment_data: att, poll: Some(settings), ..Default::default() };
             return (Task::perform(chat::send_message(api.clone(), body), |r| Message::Chat(ChatMsg::Sent(r.map(Box::new)))), None);
         }
         PollMsg::DrawTitle(v) => {
-            if let Some(f) = state.draw_form.as_mut() {
+            if let Some(f) = state.view.draw_form.as_mut() {
                 f.title = v.chars().take(200).collect();
             }
         }
         PollMsg::DrawCount(n) => {
-            if let Some(f) = state.draw_form.as_mut() {
+            if let Some(f) = state.view.draw_form.as_mut() {
                 f.count = n.clamp(1, 100);
             }
         }
         PollMsg::DrawIncludeMe(v) => {
-            if let Some(f) = state.draw_form.as_mut() {
+            if let Some(f) = state.view.draw_form.as_mut() {
                 f.include_me = v;
             }
         }
         PollMsg::Draw => {
-            let (Some(room), Some(f)) = (state.selected.clone(), state.draw_form.as_ref()) else { return (Task::none(), None) };
+            let (Some(room), Some(f)) = (state.view.selected.clone(), state.view.draw_form.as_ref()) else { return (Task::none(), None) };
             if f.busy {
                 return (Task::none(), None);
             }
@@ -194,7 +194,7 @@ pub fn update(state: &mut State, m: PollMsg, api: &Api) -> (Task<Message>, Optio
                 Ok(v) => v,
                 Err(e) => return (Task::none(), Some(e)),
             };
-            if let Some(f) = state.draw_form.as_mut() {
+            if let Some(f) = state.view.draw_form.as_mut() {
                 f.busy = true;
             }
             let body = SendMessage { room_id: Some(room), content: Some(text), message_type: Some("random_draw".into()), draw: Some(DrawSettings { count, include_me }), ..Default::default() };
@@ -268,13 +268,13 @@ pub fn update(state: &mut State, m: PollMsg, api: &Api) -> (Task<Message>, Optio
 /// A message was sent: the poll / draw window it came from goes.
 pub fn on_sent(state: &mut State, ok: bool) {
     if ok {
-        state.poll_form = state.poll_form.take().filter(|f| !f.busy);
-        state.draw_form = state.draw_form.take().filter(|f| !f.busy);
+        state.view.poll_form = state.view.poll_form.take().filter(|f| !f.busy);
+        state.view.draw_form = state.view.draw_form.take().filter(|f| !f.busy);
     } else {
-        if let Some(f) = state.poll_form.as_mut() {
+        if let Some(f) = state.view.poll_form.as_mut() {
             f.busy = false;
         }
-        if let Some(f) = state.draw_form.as_mut() {
+        if let Some(f) = state.view.draw_form.as_mut() {
             f.busy = false;
         }
     }

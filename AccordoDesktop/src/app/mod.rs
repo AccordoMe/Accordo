@@ -34,6 +34,7 @@ pub use module_console::ModMsg;
 pub mod orgs;
 pub use orgs::OrgMsg;
 mod avatar;
+mod chat_windows;
 mod flows;
 pub mod holdings;
 mod keys;
@@ -42,6 +43,7 @@ mod loads;
 mod picker;
 mod session;
 mod settings;
+mod system;
 mod tx;
 mod wallet;
 mod windows;
@@ -112,6 +114,13 @@ pub enum AvatarMsg {
     /// A picked file made into the data URL the server keeps (or why not).
     Ready(Purpose, Result<String, String>),
     Saved(Result<Box<crate::api::auth::User>, String>, &'static str),
+    /// The profile banner: pick a picture for it, or take it off.
+    BannerUpload,
+    BannerRemove,
+    /// The banner as the server has it (Settings opened; it isn't in /me), or why not.
+    BannerLoaded(Result<Option<String>, String>),
+    /// Saved: what it is now (None: no banner), and what to say.
+    BannerSaved(Result<Option<String>, String>, &'static str),
 }
 
 #[derive(Debug, Clone)]
@@ -202,6 +211,12 @@ pub enum Message {
     Shoot,
     #[cfg(feature = "dev-screenshot")]
     Shot(window::Screenshot),
+    /// Outside the windows: the tray icon, a notification clicked, the app launched again (app/system.rs).
+    System(crate::system::Event),
+    /// A chat window's chat message (app/chat_windows.rs).
+    ChatWindow(window::Id, chat_page::ChatMsg),
+    /// Anything else a chat window — or what it started — sent: handled as for that window.
+    InWindow(window::Id, Box<Message>),
 }
 
 pub struct App {
@@ -269,8 +284,26 @@ pub struct App {
     pub socket_live: bool,
     pub devtools: devtools_panel::State,
     pub app_settings_open: bool,
-    /// The app's own window (the developer tools have another; see main.rs).
+    /// The app's own window (the developer tools have another; see main.rs). None: closed to
+    /// the tray (or not opened yet, started there).
     pub main_window: Option<window::Id>,
+    /// The main window has the focus: what comes in is on screen, no notification for it.
+    pub focused: bool,
+    /// The tray icon is up: closing the window then keeps the app running (app/system.rs).
+    pub tray_up: bool,
+    /// "Start with the computer": the autostart entry is there (system/autostart.rs).
+    pub autostart_on: bool,
+    /// Chats in windows of their own, each with what it shows (app/chat_windows.rs).
+    pub chat_windows: HashMap<window::Id, chat_page::ChatView>,
+    chat_window_seq: u64,
+    /// The chat window the message being handled is for (None: the main window).
+    origin: Option<window::Id>,
+    /// The chat window the app's own windows (file picker, attach, date & time, a payment's
+    /// review) were opened from: they show there. None: the main window.
+    overlay_window: Option<window::Id>,
+    /// The privacy screen came up because the window lost the focus (another Accordo window
+    /// taking it lifts it again).
+    hidden_by_blur: bool,
     /// Sections the server closed for everyone (none until it says so).
     pub server_closed: Vec<crate::modules::Module>,
     pub app_settings_tab: app_settings_modal::Tab,
@@ -355,6 +388,14 @@ impl App {
             devtools: devtools_panel::State { tab: store.devtools_tab, filter: store.devtools_filter.clone(), ..Default::default() },
             app_settings_open: false,
             main_window: None,
+            focused: true,
+            tray_up: false,
+            autostart_on: crate::system::autostart::is_on(),
+            chat_windows: HashMap::new(),
+            chat_window_seq: 0,
+            origin: None,
+            overlay_window: None,
+            hidden_by_blur: false,
             server_closed: Vec::new(),
             app_settings_tab: Default::default(),
             hotkey_recording: None,
@@ -390,8 +431,20 @@ impl App {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // The app's windows a chat can open: shown in the window it was opened from.
+        let opens_overlay = matches!(
+            message,
+            Message::Picker(PickerMsg::Open(_)) | Message::Attach(crate::components::chat::attach_picker::AttachMsg::Open(_)) | Message::TimePicker(crate::components::time_picker::TimeMsg::Open(..)) | Message::ClaimCheque(..) | Message::PayInvoice(_)
+        );
+        if opens_overlay {
+            self.overlay_window = self.origin;
+        }
         match message {
             Message::Window(m) => return self.window_update(m),
+            Message::System(e) => return self.system_update(e),
+            Message::ChatWindow(id, m) => return self.chat_window_update(id, m),
+            Message::InWindow(id, m) => return self.in_window_update(id, *m),
+            Message::Chat(chat_page::ChatMsg::PopOut(key)) => return self.pop_out(key),
             Message::Data(m) => return self.data_update(m),
             Message::Session(m) => return self.session_update(m),
             Message::None => {}
@@ -451,8 +504,13 @@ impl App {
             }
             Message::Chat(msg) => {
                 let Some(api) = self.session.as_ref().map(Session::api) else { return Task::none() };
+                // The clocks tick for the chat windows too.
+                let windows = match &msg {
+                    chat_page::ChatMsg::Tick | chat_page::ChatMsg::TypingTick if self.origin.is_none() && !self.chat_windows.is_empty() => self.tick_chat_windows(&msg),
+                    _ => Task::none(),
+                };
                 let (task, error) = chat_page::update(&mut self.chat, msg, &api);
-                let mut tasks = vec![task];
+                let mut tasks = vec![task, windows];
                 if let Some(e) = error {
                     tasks.push(self.toasts.show(Kind::Error, e));
                 }
@@ -483,7 +541,9 @@ impl App {
                         } else {
                             Task::none()
                         };
-                        Task::batch([chat_page::on_socket(&mut self.chat, &data, &api), Task::batch(reload), mine])
+                        let chat = chat_page::on_socket(&mut self.chat, &data, &api);
+                        self.notify_incoming();
+                        Task::batch([chat, Task::batch(reload), mine])
                     }
                     SocketEvent::Disconnected => {
                         self.socket_live = false;
@@ -549,6 +609,9 @@ impl App {
             }
             Message::Wallet(m) => return self.wallet_update(m),
             Message::Key { key, physical, modifiers, captured, window } => {
+                if self.is_chat_window(window) {
+                    return self.chat_window_key(window, &key, modifiers, captured);
+                }
                 if self.devtools.window == Some(window) {
                     // The developer tools' own window: F12 / Ctrl+Shift+I / Esc close it; the rest is its fields'.
                     if crate::hotkeys::devtools(&key, physical, modifiers) || matches!(key, Key::Named(Named::Escape)) {
@@ -682,9 +745,23 @@ impl App {
                             Pref::HideOnBlur => s.hide_on_blur = on,
                             Pref::LockWalletsOnHide => s.lock_wallets_on_hide = on,
                             Pref::Shortcuts => s.shortcuts = on,
+                            Pref::Tray => s.tray = on,
+                            Pref::CloseToTray => s.close_to_tray = on,
+                            Pref::StartHidden => s.start_hidden = on,
                         }
                         self.apply_prefs();
-                        return self.save_store();
+                        let tray = if pref == Pref::Tray { self.tray_switched(on) } else { Task::none() };
+                        return Task::batch([self.save_store(), tray]);
+                    }
+                    AppSettingsMsg::Autostart(on) => {
+                        return match crate::system::autostart::set(on) {
+                            Ok(()) => {
+                                self.autostart_on = on;
+                                tracing::info!("autostart: {}", if on { "on" } else { "off" });
+                                Task::none()
+                            }
+                            Err(e) => self.toasts.show(Kind::Error, e),
+                        };
                     }
                     AppSettingsMsg::HideNow => {
                         self.close_app_settings();
@@ -849,6 +926,9 @@ impl App {
         if self.devtools.window == Some(id) {
             return devtools_panel::view(&self.devtools, &self.module_console);
         }
+        if self.is_chat_window(id) {
+            return self.chat_window_view(id);
+        }
         self.view()
     }
 
@@ -857,6 +937,9 @@ impl App {
             Some(p) => format!("Accordo ({p})"),
             None => "Accordo".into(),
         };
+        if let Some(title) = self.chat_window_title(id) {
+            return title;
+        }
         if self.devtools.window == Some(id) { format!("{app} — Developer tools") } else { app }
     }
 
@@ -900,23 +983,28 @@ impl App {
             };
             layers.push(chain_settings::view(view));
         } else if self.app_settings_open {
-            let view = app_settings_modal::View { tab: self.app_settings_tab, store: &self.store, server: self.session.as_ref().map(|s| s.base.as_str()), usage: &self.usage, modules: self.modules(), developer: self.session.as_ref().map(|s| s.user.is_developer), devtools_open: self.devtools.open, recording: self.hotkey_recording, note: self.hotkey_note.as_ref(), wallet_kept_until: self.wallet_session.lock_at.filter(|_| self.wallet_session.unlocked()), chat_key: self.session.as_ref().map(|s| app_settings_modal::ChatKeyInfo { here: matches!(self.chat_key, ChatKey::Ready(_) | ChatKey::Different(_)), has_backup: s.user.has_key_backup }) };
+            let view = app_settings_modal::View { tab: self.app_settings_tab, store: &self.store, server: self.session.as_ref().map(|s| s.base.as_str()), usage: &self.usage, modules: self.modules(), developer: self.session.as_ref().map(|s| s.user.is_developer), devtools_open: self.devtools.open, recording: self.hotkey_recording, note: self.hotkey_note.as_ref(), wallet_kept_until: self.wallet_session.lock_at.filter(|_| self.wallet_session.unlocked()), chat_key: self.session.as_ref().map(|s| app_settings_modal::ChatKeyInfo { here: matches!(self.chat_key, ChatKey::Ready(_) | ChatKey::Different(_)), has_backup: s.user.has_key_backup }), autostart: self.autostart_on, tray_up: self.tray_up };
             layers.push(app_settings_modal::view(view));
         }
         if self.admin.open && self.session.as_ref().is_some_and(|s| s.user.is_admin) {
             layers.push(crate::components::admin_view::view(&self.admin));
         }
-        if let Some(a) = &self.attach {
-            layers.push(crate::components::chat::attach_picker::view(a, &self.lists, chrono::Utc::now().timestamp(), self.modules()));
+        // The file picker, attach, date & time and review windows — unless a chat window opened them.
+        if self.overlay_here(None) {
+            if let Some(a) = &self.attach {
+                layers.push(crate::components::chat::attach_picker::view(a, &self.lists, chrono::Utc::now().timestamp(), self.modules()));
+            }
         }
         if let Some(c) = &self.contact_picker {
             layers.push(crate::components::contact_picker::view(c, &self.store.contacts));
         }
-        if let Some(t) = &self.time_picker {
-            layers.push(crate::components::time_picker::view(t));
-        }
-        if let Some(tx) = &self.tx {
-            layers.push(crate::components::tx_review::view(tx));
+        if self.overlay_here(None) {
+            if let Some(t) = &self.time_picker {
+                layers.push(crate::components::time_picker::view(t));
+            }
+            if let Some(tx) = &self.tx {
+                layers.push(crate::components::tx_review::view(tx));
+            }
         }
         if let (Some(sw), true) = (&self.switcher, self.session.is_some()) {
             layers.push(crate::components::quick_switcher::view(sw, &self.chat));
@@ -1003,9 +1091,16 @@ impl App {
                     move |r| Message::Avatar(AvatarMsg::Ready(purpose, r)),
                 )
             }
+            Purpose::ProfileBanner => {
+                self.picker = None;
+                Task::perform(
+                    async move { tokio::task::spawn_blocking(move || crate::avatars::file_to_banner_data_url(&path)).await.map_err(|e| e.to_string())? },
+                    |r| Message::Avatar(AvatarMsg::Ready(Purpose::ProfileBanner, r)),
+                )
+            }
             Purpose::Attachment => {
                 self.picker = None;
-                Task::done(Message::Chat(chat_page::ChatMsg::AttachPath(path)))
+                Task::done(self.to_chat(chat_page::ChatMsg::AttachPath(path)))
             }
             #[cfg(feature = "drops")]
             Purpose::DropList => {
@@ -1101,13 +1196,15 @@ impl App {
         let closed = Some(window::close_events().map(|v| Message::Window(WindowMsg::Closed(v))));
         // A view asked for an avatar after the last update: load it soon.
         let avatars = crate::avatars::has_wanted().then(|| iced::time::every(std::time::Duration::from_millis(250)).map(|_| Message::Data(DataMsg::AvatarPump)));
-        // Another window in front: the privacy screen, if that's on.
-        let blur = (self.store.hide_on_blur && self.session.is_some()).then(|| {
-            iced::event::listen_with(|event, _, window| match event {
-                iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Window(WindowMsg::Blurred(window))),
-                _ => None,
-            })
-        });
+        // The window in front or not: notifications (only when it isn't), and the privacy screen
+        // when another one comes in front, if that's on.
+        let focus = Some(iced::event::listen_with(|event, _, window| match event {
+            iced::Event::Window(iced::window::Event::Focused) => Some(Message::Window(WindowMsg::Focus(window, true))),
+            iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Window(WindowMsg::Focus(window, false))),
+            _ => None,
+        }));
+        // The tray, notifications clicked, the app launched again (src/system/).
+        let system = Some(Subscription::run(crate::system::events).map(Message::System));
         // The open panel redraws when something new was recorded.
         let dev = self.devtools.open.then(|| iced::time::every(std::time::Duration::from_millis(400)).map(|_| Message::Dev(DevMsg::Tick)));
         // Signed in: the live connection (restarts when the account or server changes).
@@ -1117,7 +1214,7 @@ impl App {
             Subscription::run_with(key, socket::connect).map(Message::Socket)
         });
         // GIFs and stickers move; files dropped on the window are attached.
-        let anim = if self.nav != Nav::Chat {
+        let anim = if self.nav != Nav::Chat && self.chat_windows.is_empty() {
             None
         } else if self.chat.recording.is_some() {
             // A recording runs: its time moves (the levels and the picture come from the recorder).
@@ -1133,7 +1230,7 @@ impl App {
             None
         };
         // Someone is typing: a second's clock clears them when they stop and moves the dots.
-        let typing_clock = (self.nav == Nav::Chat && self.chat.anyone_typing())
+        let typing_clock = ((self.nav == Nav::Chat || !self.chat_windows.is_empty()) && self.chat.anyone_typing())
             .then(|| iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Chat(chat_page::ChatMsg::TypingTick)));
         let reveal_clock = self.wallet_ui.reveal.as_ref().is_some_and(|r| r.key.is_some()).then(|| iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::Wallet(crate::components::wallet_panel::WalletMsg::RevealTick)));
         let wallet_clock = self.wallet_session.lock_at.is_some().then(|| iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::WalletClock));
@@ -1151,7 +1248,7 @@ impl App {
                 _ => None,
             })
         });
-        Subscription::batch([Some(keys), closed, avatars, live, dev, anim, typing_clock, drops, wallet_clock, chat_key_clock, reveal_clock, blur, usage_clock, holdings_clock].into_iter().flatten())
+        Subscription::batch([Some(keys), closed, avatars, live, dev, anim, typing_clock, drops, wallet_clock, chat_key_clock, reveal_clock, focus, system, usage_clock, holdings_clock].into_iter().flatten())
     }
 }
 

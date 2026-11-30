@@ -204,6 +204,21 @@ impl RoomKeys {
         self.pins.changed.contains_key(&user_id.to_string())
     }
 
+    /// The user compared it and accepts this user's current key (acceptKeyChange): it becomes the
+    /// pinned one, room keys may be wrapped for it again. Recorded first if this device hadn't
+    /// noted the change yet.
+    pub fn accept_key(&mut self, user_id: i64, public_jwk: &str) {
+        self.pins.check_and_pin(user_id, public_jwk);
+        self.pins.accept_change(user_id);
+        self.save_pins();
+    }
+
+    /// "Mark as verified" (setKeyVerified): the fingerprint was compared out of band.
+    pub fn set_verified(&mut self, user_id: i64, verified: bool) {
+        self.pins.set_verified(user_id, verified);
+        self.save_pins();
+    }
+
     pub fn public_key(&self) -> Option<&str> {
         self.keypair.as_ref().map(|k| k.public_jwk.as_str())
     }

@@ -87,6 +87,8 @@ pub const SKINS: [&str; 6] = ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾",
 
 /// What the picker remembers between openings (this session).
 pub struct EmojiUi {
+    /// The search box's id: the main window's EMOJI_SEARCH, a chat window's own (ViewIds).
+    pub search_id: iced::widget::Id,
     /// 0: recently used; 1..: the categories.
     pub category: usize,
     pub query: String,
@@ -96,7 +98,7 @@ pub struct EmojiUi {
 
 impl Default for EmojiUi {
     fn default() -> Self {
-        Self { category: 1, query: String::new(), skin: 0, recent: Vec::new() }
+        Self { search_id: iced::widget::Id::from(EMOJI_SEARCH), category: 1, query: String::new(), skin: 0, recent: Vec::new() }
     }
 }
 
@@ -179,7 +181,7 @@ pub fn view<'a>(ui: &'a EmojiUi, pick: impl Fn(String) -> ChatMsg + 'a, close: O
     let body: El = if items.is_empty() { center(text("No emoji found").size(12).color(MUTED)).height(80).into() } else { grid(items, &pick) };
     let skin_button = button(center(text(SKINS[ui.skin]).size(17).font(EMOJI))).width(34).height(32).padding(0).style(ghost(7.0, rgba(0xffffff, 0.08))).on_press(Message::Chat(ChatMsg::EmojiSkin));
     let mut head = row![
-        text_input("Search emoji", &ui.query).id(EMOJI_SEARCH).on_input(|v| Message::Chat(ChatMsg::EmojiQuery(v))).size(13).padding([7, 10]).style(field),
+        text_input("Search emoji", &ui.query).id(ui.search_id.clone()).on_input(|v| Message::Chat(ChatMsg::EmojiQuery(v))).size(13).padding([7, 10]).style(field),
         tooltip(skin_button, container(text("Skin tone").size(11).color(TEXT_BODY)).padding([3, 7]).style(boxed(hex(0x111216), BORDER, 6.0)), tooltip::Position::Bottom),
     ]
     .spacing(6)

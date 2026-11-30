@@ -11,7 +11,7 @@ use crate::e2ee::rooms::KeyProblem;
 use crate::app::Message;
 use crate::components::ui::{icon, El};
 use crate::icons;
-use crate::pages::chat_page::{ChatMsg, Recording, COMPOSER};
+use crate::pages::chat_page::{ChatMsg, Recording};
 use super::attach_picker::FinanceKind;
 use crate::theme::*;
 
@@ -140,6 +140,8 @@ pub fn view<'a>(
     finance: Option<&'a (FinanceKind, serde_json::Value)>,
     recording: Option<&'a Recording>,
     can_record: bool,
+    // The window's composer id (ViewIds).
+    id: iced::widget::Id,
 ) -> El<'a> {
     let frame = |content: El<'a>| -> El<'a> {
         container(container(content).padding([4, 8]).width(Fill).style(boxed(hex(0x15161c), BORDER, 10.0)))
@@ -240,7 +242,7 @@ pub fn view<'a>(
         row![
             tool(icons::plus(), Message::Chat(ChatMsg::OpenPlus)),
             text_input(&if matches!(mode, Mode::Edit) { "Edit message".to_string() } else { format!("Message {}", room.title) }, draft)
-                .id(COMPOSER)
+                .id(id)
                 .on_input(|t| Message::Chat(ChatMsg::Draft(t)))
                 .on_submit(Message::Chat(ChatMsg::Send))
                 .size(14)

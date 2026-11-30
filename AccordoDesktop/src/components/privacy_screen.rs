@@ -4,7 +4,7 @@
 //! screenshot of the desktop. A click or any key brings it back.
 
 use crate::app::{WindowMsg};
-use iced::widget::{center, column, container, mouse_area, text};
+use iced::widget::{center, column, container, text};
 use iced::{Alignment, Fill};
 
 use super::ui::{icon, El};
@@ -23,7 +23,8 @@ pub fn view<'a>(wallets_locked: bool) -> El<'a> {
     if wallets_locked {
         col = col.push(text("Your wallets were locked.").size(12).color(AMBER_TEXT));
     }
-    mouse_area(container(center(col)).width(Fill).height(Fill).style(|_| iced::widget::container::Style { background: Some(hex(0x0b0c10).into()), ..Default::default() }))
-        .on_press(Message::Window(WindowMsg::Unhide))
-        .into()
+    super::overlay::cover(
+        container(center(col)).width(Fill).height(Fill).style(|_| iced::widget::container::Style { background: Some(hex(0x0b0c10).into()), ..Default::default() }),
+        Message::Window(WindowMsg::Unhide),
+    )
 }

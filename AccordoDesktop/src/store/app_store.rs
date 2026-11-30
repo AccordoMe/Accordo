@@ -307,6 +307,20 @@ pub struct AppStore {
     pub hide_on_blur: bool,
     /// Covering the window also locks the wallets.
     pub lock_wallets_on_hide: bool,
+    // ── the desktop (src/system/) ──
+    /// The icon in the system tray.
+    pub tray: bool,
+    /// Closing the window leaves the app running in the tray (only while the icon is up).
+    pub close_to_tray: bool,
+    /// Started with the computer: just the tray icon, no window (the autostart entry itself is
+    /// the file in ~/.config/autostart, not kept here).
+    pub start_hidden: bool,
+    /// Settings → Notifications: the desktop's message sound with a notification…
+    pub sounds: bool,
+    /// …notifications at all, while Accordo isn't in front…
+    pub system_notifications: bool,
+    /// …and with the message's text (off: "New message").
+    pub notify_preview: bool,
     /// How long a chat key stays on this computer (App settings → Storage); only for accounts
     /// with a backup on Accordo.
     pub chat_key_lifetime: crate::e2ee::keystore::Lifetime,
@@ -372,6 +386,12 @@ impl Default for AppStore {
             blur_previews: false,
             hide_on_blur: false,
             lock_wallets_on_hide: false,
+            tray: true,
+            close_to_tray: true,
+            start_hidden: true,
+            sounds: true,
+            system_notifications: true,
+            notify_preview: true,
             chat_key_lifetime: Default::default(),
             shortcuts: true,
             hotkeys: Default::default(),

@@ -71,6 +71,13 @@ strip = true
 # Release builds on Linux: no other program can attach to the app or read its memory (main.rs).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+# The system tray icon (StatusNotifierItem: GNOME with AppIndicator, KDE, XFCE…) and desktop
+# notifications (org.freedesktop.Notifications), both over the zbus 5 the secret store already
+# uses — src/system/. notify-rust stays on 4.12: 4.13+ moved to zbus 6 (a second copy). ksni on
+# async-io, not tokio: its tokio backend turns on zbus's, whose blocking calls then run their own
+# tokio runtime — and the secret store is called synchronously from inside iced's (a panic).
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
+notify-rust = { version = "~4.12", default-features = false, features = ["z"] }
 
 [dev-dependencies]
 # Checks the vault's ring PBKDF2 against the reference implementation.

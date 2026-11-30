@@ -80,7 +80,7 @@ impl App {
             }
         }
         // The chat search's suggestions: the arrows go through them.
-        if let Some(s) = self.chat.search.as_ref().filter(|_| self.nav == Nav::Chat) {
+        if let Some(s) = self.chat.view.search.as_ref().filter(|_| self.nav == Nav::Chat) {
             use crate::pages::chat_search::{suggestions, SearchMsg};
             let by = match key {
                 Key::Named(Named::ArrowUp) => -1,
@@ -119,7 +119,7 @@ impl App {
             use crate::components::chat::display::RoomKind;
             let order: Vec<String> = [RoomKind::Suggested, RoomKind::Public, RoomKind::Group, RoomKind::Dm].into_iter().flat_map(|k| app.chat.visible_rooms(k).into_iter().map(|r| r.room_key.clone()).collect::<Vec<_>>()).collect();
             let n = order.len() as i32;
-            let at = app.chat.selected.as_ref().and_then(|s| order.iter().position(|k| k == s)).map(|i| i as i32);
+            let at = app.chat.view.selected.as_ref().and_then(|s| order.iter().position(|k| k == s)).map(|i| i as i32);
             // Not in the list: Down starts at the top, Up at the bottom.
             let from = at.unwrap_or(if dir > 0 { -1 } else { n });
             let next = (1..=n).map(|i| (from + dir * i).rem_euclid(n.max(1)) as usize).find(|&i| !unread || (Some(i as i32) != at && app.chat.unread(&order[i]).unread_count > 0));
@@ -130,7 +130,7 @@ impl App {
             Task::done(Message::Chat(chat_page::ChatMsg::OpenRoom(order[i].clone())))
         };
         // Things of the open chat: only on the chat page, with a chat open.
-        let in_chat = self.nav == Nav::Chat && self.chat.selected.is_some();
+        let in_chat = self.nav == Nav::Chat && self.chat.view.selected.is_some();
         let chat = |m: chat_page::ChatMsg| Task::done(Message::Chat(m));
         let chain_step = |app: &mut App, dir: i32| -> Task<Message> {
             let n = app.chains.len() as i32;

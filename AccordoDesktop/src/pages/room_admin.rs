@@ -13,7 +13,7 @@ use iced::Task;
 use serde_json::{json, Value};
 
 use super::chat_page::{room_keys, ChatMsg, State};
-use crate::api::chat::{self, ChatRoomItem, EnvelopesUpdate, InviteRules, InviteStatus, JoinDecision, JoinRequests, KeyRotation, MemberAuthEntry, MemberAuthPatch, MemberAuthUpdate, RoomRole, RoomUpdate};
+use crate::api::chat::{self, ChatRoomItem, UserInfo, EnvelopesUpdate, InviteRules, InviteStatus, JoinDecision, JoinRequests, KeyRotation, MemberAuthEntry, MemberAuthPatch, MemberAuthUpdate, RoomRole, RoomUpdate};
 use crate::api::client::{normalize_base, Api, ApiError};
 use crate::app::Message;
 use crate::components::chat::manage_room::{self, Confirm, ManageMsg, Tab, ROLE_COLORS};
@@ -40,6 +40,8 @@ pub enum AdminResult {
     Authorized(String, Result<MemberAuthUpdate, ApiError>, bool),
     Shared(String, Result<EnvelopesUpdate, ApiError>),
     Bootstrapped(String, Result<EnvelopesUpdate, ApiError>),
+    /// A new room key went up (true: the automatic one after someone left).
+    Rotated(String, bool, Result<EnvelopesUpdate, ApiError>),
 }
 
 fn done(r: AdminResult) -> Message {
@@ -51,7 +53,7 @@ fn set_setting(room: &mut ChatRoomItem, key: &str, value: Value) {
 }
 
 fn room_of(state: &State) -> Option<ChatRoomItem> {
-    let key = &state.manage.as_ref()?.room_key;
+    let key = &state.view.manage.as_ref()?.room_key;
     state.rooms.get(key).cloned()
 }
 
@@ -63,7 +65,7 @@ pub fn access(state: &State, room: &ChatRoomItem) -> manage_room::Access {
 /// Opens the window on the selected room.
 pub fn open(state: &mut State, tab: Tab, api: &Api) -> Task<Message> {
     let Some(room) = state.selected_room().cloned() else { return Task::none() };
-    state.manage = Some(manage_room::State::new(&room, tab));
+    state.view.manage = Some(manage_room::State::new(&room, tab));
     let acc = access(state, &room);
     let mut tasks = vec![];
     if manage_room::is_group(&room) && acc.manage_members {
@@ -87,7 +89,7 @@ fn load_requests(api: &Api, key: &str) -> Task<Message> {
 
 /// A `room_join_request` arrived: refresh what the open window shows.
 pub fn on_join_request(state: &State, api: &Api, room_key: &str) -> Task<Message> {
-    match &state.manage {
+    match &state.view.manage {
         Some(m) if m.room_key == room_key => Task::batch([load_requests(api, room_key), load_invite(api, room_key)]),
         _ => Task::none(),
     }
@@ -106,14 +108,14 @@ fn permissions_update(state: &mut State, api: &Api, key: &str, update: RoomUpdat
 
 pub fn update(state: &mut State, msg: ManageMsg, api: &Api) -> (Task<Message>, Option<String>) {
     let Some(room) = room_of(state) else {
-        state.manage = None;
+        state.view.manage = None;
         return (Task::none(), None);
     };
     let key = room.room_key.clone();
-    let Some(form) = state.manage.as_mut() else { return (Task::none(), None) };
+    let Some(form) = state.view.manage.as_mut() else { return (Task::none(), None) };
     let task = match msg {
         ManageMsg::Close => {
-            state.manage = None;
+            state.view.manage = None;
             Task::none()
         }
         ManageMsg::Tab(tab) => {
@@ -335,7 +337,7 @@ fn set_roles(state: &mut State, api: &Api, key: &str, roles: Vec<RoomRole>) -> T
 }
 
 fn everyone(state: &mut State, api: &Api, key: &str, add: Vec<Perm>, remove: Vec<Perm>, ok: &'static str) -> Task<Message> {
-    if let Some(form) = state.manage.as_mut() {
+    if let Some(form) = state.view.manage.as_mut() {
         form.everyone_busy = true;
     }
     let ids = |v: Vec<Perm>| v.into_iter().map(|p| p.id().to_string()).collect();
@@ -364,7 +366,7 @@ async fn create_invite(api: Api, room_key: String, rules: InviteRules, current_k
 
 /// Owner tags for these members' current keys (authorizeGroupMembers), so every member's app may
 /// hand them the room key; `then_share`: share it right after.
-fn authorize(state: &mut State, api: &Api, key: &str, ids: Vec<i64>, then_share: bool) -> Task<Message> {
+pub fn authorize(state: &mut State, api: &Api, key: &str, ids: Vec<i64>, then_share: bool) -> Task<Message> {
     let Some(room) = state.rooms.get(key).cloned() else { return Task::none() };
     if room.chat_type != "group" {
         return if then_share { heal(state, api, key) } else { Task::none() };
@@ -403,6 +405,15 @@ pub fn heal(state: &mut State, api: &Api, key: &str) -> Task<Message> {
     }
     if room.key_envelopes.as_ref().is_none_or(|e| e.is_empty()) {
         return bootstrap(state, api, &room);
+    }
+    // Someone left or was removed (the server flags it): a member who may manage keys rotates
+    // first, so whoever left can't read what's sent from now on. If it can't go ahead here, the
+    // key is still handed on as usual.
+    if room.chat_type == "group" && room.e2ee_meta.as_ref().and_then(|m| m.rotation_needed) == Some(true) {
+        let (task, _) = rotate(state, api, key, true);
+        if state.healing.contains(key) {
+            return task;
+        }
     }
     let Some(keys) = room_keys(state, key) else { return Task::none() };
     let (admitted, pending) = rooms::missing_members(&room, state.me_id, &keys);
@@ -445,10 +456,101 @@ fn bootstrap(state: &mut State, api: &Api, room: &ChatRoomItem) -> Task<Message>
     state.healing.insert(room.room_key.clone());
     let k = room.room_key.clone();
     let group = room.chat_type == "group";
-    Task::perform(first_key(api.clone(), k.clone(), rotation, group, new_key, vouched), move |r| done(AdminResult::Bootstrapped(k.clone(), r)))
+    Task::perform(install_key(api.clone(), k.clone(), rotation, group, new_key, vouched), move |r| done(AdminResult::Bootstrapped(k.clone(), r)))
 }
 
-async fn first_key(api: Api, room_key: String, rotation: KeyRotation, group: bool, new_key: String, vouched: Vec<(i64, String)>) -> Result<EnvelopesUpdate, ApiError> {
+/// A new room key for the room (rotateRoomKey). The previous keys go into an archive sealed under
+/// the new one, so the members keep reading the history; anyone no longer in the room never gets
+/// the new key and can't read what's sent from now on. `auto`: the server flagged the room after
+/// someone left or was removed — the first member who may manage keys and opens it rotates, and
+/// the epoch guard (409) keeps two of them from clashing.
+///
+/// Who gets the new key: this account, everyone who holds the current one, and members whose
+/// admission is proven but who weren't handed the key yet. Members awaiting approval don't — the
+/// server alone can put someone on the member list, and a rotation mustn't approve them by itself
+/// (they get the key once someone approves them). Nobody with access is rotated out by accident:
+/// if one of them can't be given the new key (their key changed and isn't accepted, they have
+/// none), nothing happens and the reason comes back (only for a rotation asked for by hand).
+pub fn rotate(state: &mut State, api: &Api, key: &str, auto: bool) -> (Task<Message>, Option<String>) {
+    let refuse = |why: String| (Task::none(), (!auto).then_some(why));
+    let Some(room) = state.rooms.get(key).cloned() else { return (Task::none(), None) };
+    if room.chat_type == "public" || state.healing.contains(key) {
+        return (Task::none(), None);
+    }
+    let meta = room.e2ee_meta.clone().unwrap_or_default();
+    if auto && meta.rotation_needed != Some(true) {
+        return (Task::none(), None);
+    }
+    if !perms::effective(&room, state.me_id, state.is_admin).contains(&Perm::ManageKeys) {
+        return refuse("You don't have permission to rotate this chat's key".into());
+    }
+    // Without the current key the history can't be carried over: a member who has it rotates.
+    let Some(old) = room_keys(state, key) else {
+        return refuse("Rotating needs this chat's current key on this computer".into());
+    };
+    let holders = room.key_envelopes.clone().unwrap_or_default();
+    let listed: HashSet<i64> = room.allowed_users.iter().map(|u| u.id).collect();
+    if room.allowed_user_ids.iter().any(|id| !listed.contains(id) && holders.contains_key(&id.to_string())) {
+        if auto {
+            tracing::warn!("e2ee: automatic key rotation of {key} skipped: the member list isn't fully loaded");
+        }
+        return refuse("The member list isn't fully loaded — open the chat's members and try again".into());
+    }
+    let (admitted, _) = rooms::missing_members(&room, state.me_id, &old);
+    let admitted: HashSet<i64> = admitted.iter().map(|u| u.id).collect();
+    let members = rotation_members(&room, state.me_id, &admitted);
+    let with_keys: Vec<(i64, String)> = members.iter().filter_map(|m| m.e2ee_public_key.clone().filter(|k| !k.is_empty()).map(|k| (m.id, k))).collect();
+    let new_key = generate_room_key();
+    let envelopes = state.keys.wrap_for(&new_key, &with_keys);
+    let left_out: Vec<String> = members
+        .iter()
+        .filter(|m| !envelopes.contains_key(&m.id.to_string()))
+        .map(|m| {
+            if m.id == state.me_id {
+                "you (this computer's key isn't your account's key)".to_string()
+            } else if m.e2ee_public_key.as_deref().is_none_or(str::is_empty) {
+                format!("@{} (no chat key yet)", m.username)
+            } else {
+                format!("@{} (their key changed — accept it in Room Security first)", m.username)
+            }
+        })
+        .collect();
+    if !left_out.is_empty() {
+        let why = left_out.join(", ");
+        if auto {
+            tracing::warn!("e2ee: automatic key rotation of {key} skipped; it would lock out {why}");
+        }
+        return refuse(format!("Key not rotated: {why} would lose access to the chat."));
+    }
+    // [archived keys (oldest first)…, the current one]: what the web seals and reads back.
+    let mut previous = old[1..].to_vec();
+    previous.push(old[0].clone());
+    let Some(archived_keys) = seal_archived_keys(&previous, &new_key) else { return refuse("Couldn't seal the previous keys".into()) };
+    let group = room.chat_type == "group";
+    // Invite links carry a secret kept under the room key: it moves to the new one.
+    let invite_secrets = group.then(|| rooms::invite_secrets(&room, &old).iter().filter_map(|s| encrypt_symmetric(s, &new_key)).collect());
+    let vouched: Vec<(i64, String)> = with_keys.into_iter().filter(|(id, _)| envelopes.contains_key(&id.to_string())).collect();
+    let rotation = KeyRotation { envelopes, archived_keys, expected_epoch: meta.key_epoch.unwrap_or(0), invite_secrets };
+    tracing::info!("e2ee: rotating the key of {key}{}", if auto { " (someone left)" } else { "" });
+    state.healing.insert(key.to_string());
+    let k = key.to_string();
+    (Task::perform(install_key(api.clone(), k.clone(), rotation, group, new_key, vouched), move |r| done(AdminResult::Rotated(k.clone(), auto, r))), None)
+}
+
+/// Who a new key is wrapped for (see `rotate`): this account, everyone holding the current key,
+/// and members whose admission is proven (`admitted`) — never someone awaiting approval.
+fn rotation_members<'r>(room: &'r ChatRoomItem, me: i64, admitted: &HashSet<i64>) -> Vec<&'r UserInfo> {
+    let holders = room.key_envelopes.as_ref();
+    room.allowed_users
+        .iter()
+        .filter(|m| room.allowed_user_ids.contains(&m.id))
+        .filter(|m| m.id == me || holders.is_some_and(|h| h.contains_key(&m.id.to_string())) || admitted.contains(&m.id))
+        .collect()
+}
+
+/// Puts a new room key up (the first one, or a rotation) and, in a group, owner tags for the
+/// members it was wrapped for — tags are keyed from the room key, so a new key needs new ones.
+async fn install_key(api: Api, room_key: String, rotation: KeyRotation, group: bool, new_key: String, vouched: Vec<(i64, String)>) -> Result<EnvelopesUpdate, ApiError> {
     let res = chat::rotate_room_key(api.clone(), room_key.clone(), rotation).await?;
     if group {
         let entries: HashMap<String, MemberAuthEntry> = vouched
@@ -457,7 +559,7 @@ async fn first_key(api: Api, room_key: String, rotation: KeyRotation, group: boo
             .collect();
         if !entries.is_empty() {
             if let Err(e) = chat::update_member_auth(api, room_key, MemberAuthPatch { entries: Some(entries), ..Default::default() }).await {
-                tracing::warn!("e2ee: couldn't issue admission tags with the first key: {}", e.message);
+                tracing::warn!("e2ee: couldn't issue admission tags with the new key: {}", e.message);
             }
         }
     }
@@ -472,14 +574,14 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
                 r.title = room.title.clone();
                 r.topic = room.topic.clone();
             });
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 m.saving = false;
             }
             state.notices.push(format!("Chat room renamed to \"{}\"", room.title));
             Task::none()
         }
         AdminResult::Avatar(key, set, r) => {
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 m.avatar_saving = false;
             }
             match r {
@@ -492,7 +594,7 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
             Task::none()
         }
         AdminResult::Saved(key, Err(e)) => {
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 m.saving = false;
             }
             error = Some(format!("Couldn't rename the room: {}", e.message));
@@ -510,7 +612,7 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
         }
         AdminResult::Added(key, before, Ok(room)) => {
             let added: Vec<i64> = room.allowed_user_ids.iter().copied().filter(|id| !before.contains(id)).collect();
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 m.adding = false;
                 m.add_rows = vec![String::new()];
             }
@@ -519,7 +621,7 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
             Task::batch([authorize(state, api, &key, added, true), super::chat_page::load(state, api)])
         }
         AdminResult::Added(key, _, Err(e)) => {
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 m.adding = false;
             }
             error = Some(format!("Couldn't add: {}", e.message));
@@ -534,13 +636,13 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
             Task::none()
         }
         AdminResult::Invite(key, result) => {
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 m.invite = result.ok();
             }
             Task::none()
         }
         AdminResult::InviteCreated(key, result) => {
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 m.generating = false;
                 match result {
                     Ok(link) => m.invite_link = Some(link),
@@ -553,7 +655,7 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
             match result {
                 Ok(()) => {
                     state.notices.push("Invite link turned off".into());
-                    if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+                    if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                         m.invite_link = None;
                     }
                 }
@@ -562,7 +664,7 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
             load_invite(api, &key)
         }
         AdminResult::Everyone(key, result) => {
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 m.everyone_busy = false;
                 if result.is_ok() {
                     m.everyone.clear();
@@ -580,7 +682,7 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
             }
         }
         AdminResult::Requests(key, result) => {
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 match result {
                     Ok(r) => m.requests = Some(r.requests),
                     Err(e) => {
@@ -592,7 +694,7 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
             Task::none()
         }
         AdminResult::Decided(key, id, approve, result) => {
-            if let Some(m) = state.manage.as_mut().filter(|m| m.room_key == key) {
+            if let Some(m) = state.view.manage.as_mut().filter(|m| m.room_key == key) {
                 m.deciding = None;
                 if result.is_ok() {
                     if let Some(list) = m.requests.as_mut() {
@@ -669,6 +771,34 @@ pub fn on_result(state: &mut State, result: AdminResult, api: &Api) -> (Task<Mes
                 }
             }
         }
+        AdminResult::Rotated(key, auto, result) => {
+            state.healing.remove(&key);
+            match result {
+                Ok(update) => {
+                    state.rooms.update_room(&key, |r| {
+                        r.key_envelopes = Some(update.key_envelopes.clone());
+                        if update.e2ee_meta.is_some() {
+                            r.e2ee_meta = update.e2ee_meta.clone();
+                        }
+                    });
+                    state.locked.remove(&key);
+                    tracing::info!("e2ee: the key of {key} was rotated");
+                    if !auto {
+                        state.notices.push("Room key rotated — current members keep the history".into());
+                    }
+                    Task::none()
+                }
+                // Another member rotated first (or the flag was already cleared): take theirs.
+                Err(e) if e.status == Some(409) || (auto && e.status == Some(403)) => super::chat_page::load(state, api),
+                Err(e) => {
+                    tracing::warn!("e2ee: couldn't rotate the key of {key}: {}", e.message);
+                    if !auto {
+                        error = Some(format!("Couldn't rotate the room key: {}", e.message));
+                    }
+                    Task::none()
+                }
+            }
+        }
     };
     (task, error)
 }
@@ -695,4 +825,30 @@ fn merge_room(state: &mut State, room: ChatRoomItem) {
             r.settings = room.settings.clone();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::chat::KeyEnvelope;
+
+    fn user(id: i64) -> UserInfo {
+        UserInfo { id, username: format!("u{id}"), e2ee_public_key: Some(format!("key{id}")), ..Default::default() }
+    }
+
+    #[test]
+    fn rotation_skips_members_awaiting_approval() {
+        // 1 = me, 2 = holds the key, 3 = admitted (proof checks out), 4 = awaiting approval,
+        // 5 = removed (still listed by an old member list, not in allowed_user_ids).
+        let room = ChatRoomItem {
+            chat_type: "group".into(),
+            allowed_user_ids: vec![1, 2, 3, 4],
+            allowed_users: (1..=5).map(user).collect(),
+            key_envelopes: Some([("1", ()), ("2", ()), ("5", ())].into_iter().map(|(id, ())| (id.to_string(), KeyEnvelope::default())).collect()),
+            ..Default::default()
+        };
+        let admitted = HashSet::from([3]);
+        let ids: Vec<i64> = rotation_members(&room, 1, &admitted).iter().map(|u| u.id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+    }
 }

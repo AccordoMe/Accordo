@@ -435,26 +435,26 @@ fn msg(m: SearchMsg) -> Message {
 pub fn update(state: &mut State, m: SearchMsg, api: &Api) -> Task<Message> {
     match m {
         SearchMsg::Toggle => {
-            let Some(room_key) = state.selected.clone() else { return Task::none() };
-            if state.search.as_ref().is_some_and(|s| s.room_key == room_key) {
-                state.search = None;
+            let Some(room_key) = state.view.selected.clone() else { return Task::none() };
+            if state.view.search.as_ref().is_some_and(|s| s.room_key == room_key) {
+                state.view.search = None;
                 return Task::none();
             }
             if state.rooms.get(&room_key).is_some_and(display::is_teaser) {
                 return Task::none();
             }
             // One side panel at a time (the members list steps aside by itself).
-            state.thread = None;
-            state.pinned_open = false;
-            state.search = Some(Search { room_key: room_key.clone(), query: String::new(), selected: 0, key_missing: false });
-            Task::batch([read_more(state, api, &room_key), iced::widget::operation::focus(SEARCH_INPUT)])
+            state.view.thread = None;
+            state.view.pinned_open = false;
+            state.view.search = Some(Search { room_key: room_key.clone(), query: String::new(), selected: 0, key_missing: false });
+            Task::batch([read_more(state, api, &room_key), iced::widget::operation::focus(state.view.ids.search_input.clone())])
         }
         SearchMsg::Close => {
-            state.search = None;
+            state.view.search = None;
             Task::none()
         }
         SearchMsg::Query(q) => {
-            let Some(s) = state.search.as_mut() else { return Task::none() };
+            let Some(s) = state.view.search.as_mut() else { return Task::none() };
             s.query = q;
             s.selected = 0;
             // The key may have come since: try reading again.
@@ -462,15 +462,15 @@ pub fn update(state: &mut State, m: SearchMsg, api: &Api) -> Task<Message> {
             read_more(state, api, &room_key)
         }
         SearchMsg::Move(by) => {
-            let Some(s) = state.search.as_ref() else { return Task::none() };
+            let Some(s) = state.view.search.as_ref() else { return Task::none() };
             let n = suggestions(&s.query, state.search_index.get(&s.room_key), &state.me_name).len();
-            if let Some(s) = state.search.as_mut().filter(|_| n > 0) {
+            if let Some(s) = state.view.search.as_mut().filter(|_| n > 0) {
                 s.selected = (s.selected as i64 + i64::from(by)).rem_euclid(n as i64) as usize;
             }
             Task::none()
         }
         SearchMsg::Submit => {
-            let Some(s) = state.search.as_ref() else { return Task::none() };
+            let Some(s) = state.view.search.as_ref() else { return Task::none() };
             let list = suggestions(&s.query, state.search_index.get(&s.room_key), &state.me_name);
             match list.get(s.selected).or(list.first()) {
                 Some(pick) => update(state, SearchMsg::Pick(pick.insert.clone()), api),
@@ -478,18 +478,18 @@ pub fn update(state: &mut State, m: SearchMsg, api: &Api) -> Task<Message> {
             }
         }
         SearchMsg::Pick(insert) => {
-            let Some(s) = state.search.as_mut() else { return Task::none() };
+            let Some(s) = state.view.search.as_mut() else { return Task::none() };
             let keep = s.query.len() - typing(&s.query).len();
             s.query = format!("{}{insert}", &s.query[..keep]);
             s.selected = 0;
-            Task::batch([iced::widget::operation::focus(SEARCH_INPUT), iced::widget::operation::move_cursor_to_end(SEARCH_INPUT)])
+            Task::batch([iced::widget::operation::focus(state.view.ids.search_input.clone()), iced::widget::operation::move_cursor_to_end(state.view.ids.search_input.clone())])
         }
         SearchMsg::RemoveFilter(raw) => {
-            let Some(s) = state.search.as_mut() else { return Task::none() };
+            let Some(s) = state.view.search.as_mut() else { return Task::none() };
             let rest: Vec<&str> = s.query.split_whitespace().filter(|w| *w != raw).collect();
             s.query = if rest.is_empty() { String::new() } else { format!("{} ", rest.join(" ")) };
             s.selected = 0;
-            Task::batch([iced::widget::operation::focus(SEARCH_INPUT), iced::widget::operation::move_cursor_to_end(SEARCH_INPUT)])
+            Task::batch([iced::widget::operation::focus(state.view.ids.search_input.clone()), iced::widget::operation::move_cursor_to_end(state.view.ids.search_input.clone())])
         }
         SearchMsg::Page(room_key, result) => {
             let keys = room_keys(state, &room_key);
@@ -513,14 +513,14 @@ pub fn update(state: &mut State, m: SearchMsg, api: &Api) -> Task<Message> {
                 }
             }
             // On while the panel is open on this chat.
-            if state.search.as_ref().is_some_and(|s| s.room_key == room_key) {
+            if state.view.search.as_ref().is_some_and(|s| s.room_key == room_key) {
                 read_more(state, api, &room_key)
             } else {
                 Task::none()
             }
         }
         SearchMsg::Open(id) => {
-            let Some(room_key) = state.search.as_ref().map(|s| s.room_key.clone()) else { return Task::none() };
+            let Some(room_key) = state.view.search.as_ref().map(|s| s.room_key.clone()) else { return Task::none() };
             let Some(found) = state.search_index.get(&room_key).and_then(|ix| ix.items.iter().find(|i| i.id == id)).cloned() else { return Task::none() };
             // A thread reply: its thread takes the side (one panel at a time).
             if let Some(root) = found.thread_root_id {
@@ -538,7 +538,7 @@ pub fn update(state: &mut State, m: SearchMsg, api: &Api) -> Task<Message> {
 fn read_more(state: &mut State, api: &Api, room_key: &str) -> Task<Message> {
     let encrypted = state.rooms.get(room_key).is_some_and(display::is_encrypted_room);
     let missing = encrypted && room_keys(state, room_key).is_none();
-    if let Some(s) = state.search.as_mut().filter(|s| s.room_key == room_key) {
+    if let Some(s) = state.view.search.as_mut().filter(|s| s.room_key == room_key) {
         s.key_missing = missing;
     }
     if missing {

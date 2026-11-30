@@ -44,9 +44,36 @@ impl App {
                 return save(String::new(), "Avatar reset to default");
             }
             AvatarMsg::Save | AvatarMsg::Reset => {}
+            AvatarMsg::BannerUpload => return Task::done(Message::Picker(PickerMsg::Open(Purpose::ProfileBanner))),
+            AvatarMsg::BannerRemove if !st.banner_saving => {
+                st.banner_saving = true;
+                return Task::perform(crate::api::auth::set_banner(api, String::new()), |r| Message::Avatar(AvatarMsg::BannerSaved(r.map(|b| b.banner).map_err(|e| e.message), "Banner removed")));
+            }
+            AvatarMsg::Ready(Purpose::ProfileBanner, Ok(url)) if !st.banner_saving => {
+                st.banner_saving = true;
+                return Task::perform(crate::api::auth::set_banner(api, url), |r| Message::Avatar(AvatarMsg::BannerSaved(r.map(|b| b.banner).map_err(|e| e.message), "Banner updated")));
+            }
+            AvatarMsg::BannerRemove | AvatarMsg::Ready(Purpose::ProfileBanner, Ok(_)) => {}
+            AvatarMsg::BannerLoaded(Ok(banner)) => st.banner = banner,
+            AvatarMsg::BannerLoaded(Err(e)) => tracing::warn!("profile banner: couldn't load it: {e}"),
+            AvatarMsg::BannerSaved(r, done) => {
+                st.banner_saving = false;
+                return match r {
+                    Ok(banner) => {
+                        st.banner = banner.clone();
+                        // My own profile, if it's open, shows the new one.
+                        let me = session.user.id;
+                        if let Some(p) = self.chat.view.profile.as_mut().filter(|p| p.user.id == me) {
+                            p.user.banner = banner;
+                        }
+                        self.toasts.show(Kind::Success, done)
+                    }
+                    Err(e) => self.toasts.show(Kind::Error, format!("Couldn't save the banner: {e}")),
+                };
+            }
             AvatarMsg::Ready(Purpose::OrgLogo, r) => return self.org_logo_picked(r),
             AvatarMsg::Ready(Purpose::RoomAvatar, Ok(url)) => {
-                return Task::done(Message::Chat(chat_page::ChatMsg::Manage(crate::components::chat::manage_room::ManageMsg::Avatar(Some(url)))));
+                return Task::done(self.to_chat(chat_page::ChatMsg::Manage(crate::components::chat::manage_room::ManageMsg::Avatar(Some(url)))));
             }
             AvatarMsg::Ready(_, Ok(url)) if !st.avatar_saving => {
                 st.avatar_saving = true;

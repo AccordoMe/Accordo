@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use iced::alignment::Horizontal;
-use iced::widget::{button, center, checkbox, column, container, mouse_area, opaque, pick_list, row, scrollable, space, svg, text, text_input, toggler, Column};
+use iced::widget::{button, center, checkbox, column, container, opaque, pick_list, row, scrollable, space, svg, text, text_input, toggler, Column};
 use iced::{Alignment, Color, Fill, Length, Padding};
 
 use super::room_avatar;
@@ -281,7 +281,7 @@ fn confirm_box<'a>(question: String, detail: &'a str, yes: &'a str, danger: bool
     .width(400)
     .padding(20)
     .style(modal);
-    mouse_area(center(opaque(card)).style(backdrop)).on_press(m(ManageMsg::Cancel)).into()
+    overlay::cover(center(opaque(card)).style(backdrop), m(ManageMsg::Cancel))
 }
 
 // ── tabs ──

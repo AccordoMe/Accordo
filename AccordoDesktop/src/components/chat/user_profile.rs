@@ -84,8 +84,15 @@ fn name_of(u: &UserInfo) -> String {
     if u.display_name.is_empty() { u.username.clone() } else { u.display_name.clone() }
 }
 
-/// The banner's colours, picked from the username (the web's getGradient palettes).
-fn banner(seed: &str) -> (Color, Color) {
+/// The banner across the top of the window, and the face: how tall, and how much of the face sits
+/// on the banner (the rest hangs into the sidebar).
+const BANNER: f32 = 140.0;
+const FACE: f32 = 94.0;
+const FACE_ON_BANNER: f32 = 52.0;
+
+/// The banner's colours, picked from the username (the web's getGradient palettes): what shows
+/// when there's no banner picture (or while it loads).
+pub fn banner_colors(seed: &str) -> (Color, Color) {
     const PALETTES: [(u32, u32); 5] = [(0x6366f1, 0xec4899), (0x0ea5e9, 0x6366f1), (0x10b981, 0x3b82f6), (0xf59e0b, 0xec4899), (0x8b5cf6, 0x38bdf8)];
     let mut hash: i32 = 0;
     for c in seed.chars() {
@@ -335,7 +342,7 @@ fn security<'a>(s: &'a State, cx: &Context<'a>) -> El<'a> {
         _ if s.user.id == cx.me => ("THIS COMPUTER'S KEY", GREEN, "Your chat key. Others compare this number with what their app shows for you."),
         Some(KeyTrust::Verified) => ("VERIFIED", GREEN, "You compared this number with them. Messages to them are sealed for this key only."),
         Some(KeyTrust::Trusted) | Some(KeyTrust::New) => ("TRUSTED ON FIRST USE", INDIGO_SOFT, "The key this computer first saw for them. Compare the number with them (in person or another channel) to be sure."),
-        Some(KeyTrust::Changed) => ("KEY CHANGED", DANGER_TEXT, "Their key differs from the one this computer knew. Until you accept it (Room Security in the web app), room keys aren't shared with it."),
+        Some(KeyTrust::Changed) => ("KEY CHANGED", DANGER_TEXT, "Their key differs from the one this computer knew. Until you accept it (Room Security: the lock by the chat's name), room keys aren't shared with it."),
         None => ("NOT SEEN YET", MUTED, "This computer hasn't used their key yet; it's pinned the first time you share a chat key with them."),
     };
     section(
@@ -356,7 +363,7 @@ pub fn view<'a>(s: &'a State, cx: Context<'a>) -> El<'a> {
     let own = u.id == cx.me;
     let name = name_of(u);
     let (presence, online) = display::presence(u);
-    let (a, b) = banner(&u.username);
+    let (a, b) = banner_colors(&u.username);
 
     let face = container(avatar_pic(&name, display::avatar_of(u), 84.0, None)).padding(5).style(round_fill(hex(0x0f1016).into(), 48.0));
     let dot = container(space().width(16).height(16)).style(move |_| container::Style {
@@ -414,19 +421,36 @@ pub fn view<'a>(s: &'a State, cx: Context<'a>) -> El<'a> {
         .into()
     };
 
+    // The banner across the whole window (their picture, else their colours), the face half on
+    // it, the close button over it.
+    let close = button(icon(icons::x(), 16, Color::WHITE)).padding(7).style(|_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style { background: Some(rgba(0x000000, if hovered { 0.5 } else { 0.32 }).into()), text_color: Color::WHITE, border: border(Color::TRANSPARENT, 0.0, 16.0), ..Default::default() }
+    });
+    let top_corners = iced::border::Radius { top_left: 14.0, top_right: 14.0, bottom_right: 0.0, bottom_left: 0.0 };
+    let colours = container(space().width(Fill).height(BANNER)).style(move |_| container::Style {
+        background: Some(gradient(a, b)),
+        border: iced::Border { radius: top_corners, ..Default::default() },
+        ..Default::default()
+    });
+    let picture: El = match crate::avatars::banner(u.banner.as_deref()) {
+        Some(crate::avatars::Pic::Raster(h)) => iced::widget::image(h).content_fit(iced::ContentFit::Cover).width(Fill).height(BANNER).border_radius(top_corners).into(),
+        Some(crate::avatars::Pic::Vector(h)) => svg(h).content_fit(iced::ContentFit::Cover).width(Fill).height(BANNER).into(),
+        None => space().height(0).into(),
+    };
+    // The colours only until (or unless) the picture is there: under it they'd show at its edges.
+    let top = iced::widget::stack![
+        if u.banner.is_some() && crate::avatars::banner(u.banner.as_deref()).is_some() { space().height(0).into() } else { El::from(colours) },
+        picture,
+        container(close.on_press(m(ProfileMsg::Close))).width(Fill).align_x(iced::alignment::Horizontal::Right).padding(12),
+    ]
+    .width(Fill)
+    .height(BANNER);
+
     let side = container(
         column![
-            iced::widget::stack![
-                column![
-                    container(space().width(Fill).height(96)).style(move |_| container::Style {
-                        background: Some(gradient(a, b)),
-                        border: iced::Border { radius: iced::border::Radius { top_left: 14.0, top_right: 0.0, bottom_right: 0.0, bottom_left: 0.0 }, ..Default::default() },
-                        ..Default::default()
-                    }),
-                    space().height(48),
-                ],
-                container(face).padding(Padding { top: 46.0, right: 0.0, bottom: 0.0, left: 16.0 }),
-            ],
+            // Room for the lower half of the face, which hangs from the banner.
+            space().height(FACE - FACE_ON_BANNER + 6.0),
             container(column![title, status].spacing(4)).padding([4, 18]),
             container(container(space().width(Fill).height(1)).style(rule)).padding([10, 18]),
             container(nav).padding([0, 12]),
@@ -437,21 +461,12 @@ pub fn view<'a>(s: &'a State, cx: Context<'a>) -> El<'a> {
     )
     .width(270)
     .height(Fill)
-    .style(boxed(hex(0x0f1016), Color::TRANSPARENT, 14.0));
+    .style(|_| container::Style {
+        background: Some(hex(0x0f1016).into()),
+        border: iced::Border { radius: iced::border::Radius { top_left: 0.0, top_right: 0.0, bottom_right: 0.0, bottom_left: 14.0 }, ..Default::default() },
+        ..Default::default()
+    });
 
-    let (heading, sub) = match tab {
-        Tab::Overview => ("Overview", "Who they are and what you can do"),
-        Tab::Wallets => ("Wallets", "Addresses they share publicly"),
-        Tab::Common => ("In common", "Rooms and payments you share"),
-        Tab::Room => ("This room", "Their role and permissions here"),
-        Tab::Security => ("Chat key", "Compare it to be sure your chats are only theirs"),
-    };
-    let header = row![
-        column![text(heading).size(18).font(BOLD).color(Color::WHITE), text(sub).size(12).color(TEXT_SECONDARY)].spacing(2),
-        space().width(Fill),
-        button(icon(icons::x(), 18, MUTED)).padding(6).style(ghost(8.0, rgba(0xffffff, 0.06))).on_press(m(ProfileMsg::Close)),
-    ]
-    .align_y(Alignment::Center);
     let body = match tab {
         Tab::Overview => overview(s, &cx),
         Tab::Wallets => wallets(s),
@@ -459,12 +474,13 @@ pub fn view<'a>(s: &'a State, cx: Context<'a>) -> El<'a> {
         Tab::Room => this_room(s, &cx),
         Tab::Security => security(s, &cx),
     };
-    let main = column![
-        container(header).padding(Padding { top: 20.0, right: 20.0, bottom: 14.0, left: 26.0 }),
-        container(space().width(Fill).height(1)).style(rule),
-        scrollable(container(body).padding(Padding { top: 18.0, right: 26.0, bottom: 24.0, left: 26.0 })).height(Fill).style(thin_scroll),
-    ]
-    .width(Fill);
-    let window = container(row![side, main]).width(Length::Fixed(900.0)).height(Length::Fixed(600.0)).style(modal);
+    let main = scrollable(container(body).padding(Padding { top: 20.0, right: 26.0, bottom: 24.0, left: 26.0 })).width(Fill).height(Fill).style(thin_scroll);
+    let window = container(iced::widget::stack![
+        column![top, row![side, main].height(Fill)],
+        container(face).padding(Padding { top: BANNER - FACE_ON_BANNER, right: 0.0, bottom: 0.0, left: 18.0 }),
+    ])
+    .width(Length::Fixed(900.0))
+    .height(Length::Fixed(640.0))
+    .style(modal);
     overlay::modal(window, m(ProfileMsg::Close))
 }

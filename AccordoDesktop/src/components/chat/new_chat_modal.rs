@@ -46,7 +46,6 @@ pub enum NewChatMsg {
     Usernames(String),
     Title(String),
     Topic(String),
-    MaxMembers(String),
     ToggleAdvanced,
     Cipher(Cipher),
     AutoBurn(&'static str),
@@ -63,7 +62,6 @@ pub struct State {
     pub usernames: String,
     pub title: String,
     pub topic: String,
-    pub max_members: String,
     pub advanced: bool,
     pub cipher: Cipher,
     pub auto_burn: &'static str,
@@ -85,7 +83,6 @@ impl State {
             NewChatMsg::Usernames(v) => self.usernames = v,
             NewChatMsg::Title(v) => self.title = v,
             NewChatMsg::Topic(v) => self.topic = v.chars().take(500).collect(),
-            NewChatMsg::MaxMembers(v) => self.max_members = v.chars().filter(char::is_ascii_digit).take(3).collect(),
             NewChatMsg::ToggleAdvanced => self.advanced = !self.advanced,
             NewChatMsg::Cipher(c) => self.cipher = c,
             NewChatMsg::AutoBurn(t) => self.auto_burn = t,
@@ -283,7 +280,6 @@ pub fn view(state: &State) -> El<'_> {
                 )
                 .push(column![label("Chat Title (Optional):"), input("e.g. OTC Alpha Desk, Secret Escrow", &state.title, NewChatMsg::Title)].spacing(6))
                 .push(column![label("Topic (Optional):"), input("What is this group about?", &state.topic, NewChatMsg::Topic)].spacing(6))
-                .push(column![label("Max Members (Optional):"), input("Unlimited", &state.max_members, NewChatMsg::MaxMembers)].spacing(6))
                 .push(advanced(state));
         }
         Kind::Public => {

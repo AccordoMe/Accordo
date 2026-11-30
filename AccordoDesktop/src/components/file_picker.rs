@@ -27,6 +27,8 @@ pub enum Purpose {
     RoomAvatar,
     /// A picture for the account.
     ProfileAvatar,
+    /// The wide picture across the top of the account's profile.
+    ProfileBanner,
     /// An organization's logo (the new one's, or one I own).
     OrgLogo,
 }
@@ -67,6 +69,7 @@ impl Purpose {
             Purpose::Attachment => "Attach a file",
             Purpose::RoomAvatar => "The room's picture",
             Purpose::ProfileAvatar => "Your picture",
+            Purpose::ProfileBanner => "Your profile banner",
             Purpose::OrgLogo => "The organization's logo",
             #[cfg(feature = "drops")]
             Purpose::DropList => "Load a wallet list",
@@ -78,6 +81,7 @@ impl Purpose {
             Purpose::ChatKeyFile => "The .json file downloaded with \"Download key file\" (accordo_e2ee_keys_…).",
             Purpose::Attachment => "Up to 10 MB. In private chats it's encrypted before it leaves this computer.",
             Purpose::RoomAvatar | Purpose::ProfileAvatar | Purpose::OrgLogo => "PNG, JPEG, WebP, GIF or BMP — made 160 px before it's sent. Everyone who sees it can see it: it isn't encrypted.",
+            Purpose::ProfileBanner => "PNG, JPEG, WebP, GIF or BMP — cut to 3:1 around the middle and made 1500×500 before it's sent. Anyone who opens your profile sees it.",
             #[cfg(feature = "drops")]
             Purpose::DropList => "CSV lines `address, amount, name, plan` or JSON [{address, amount, name, plan}], up to 20 MB.",
         }
@@ -87,7 +91,7 @@ impl Purpose {
         match self {
             Purpose::ChatKeyFile => &["json"],
             Purpose::Attachment => &[],
-            Purpose::RoomAvatar | Purpose::ProfileAvatar | Purpose::OrgLogo => PICTURES,
+            Purpose::RoomAvatar | Purpose::ProfileAvatar | Purpose::OrgLogo | Purpose::ProfileBanner => PICTURES,
             #[cfg(feature = "drops")]
             Purpose::DropList => &["csv", "json", "txt", "tsv"],
         }

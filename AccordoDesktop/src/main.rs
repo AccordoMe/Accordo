@@ -31,6 +31,7 @@ mod pages;
 mod player;
 mod recorder;
 mod store;
+mod system;
 mod theme;
 mod usage;
 
@@ -50,7 +51,7 @@ pub fn window_icon() -> Option<window::Icon> {
 /// `ACCORDO_TILE=left|right` (scripts/dev-two.sh): the main window takes that half of its screen,
 /// so two test windows sit side by side. Wayland doesn't let an app place its own window — the
 /// script runs them through XWayland for this; elsewhere the size still applies.
-fn tile(id: window::Id) -> iced::Task<app::Message> {
+pub(crate) fn tile(id: window::Id) -> iced::Task<app::Message> {
     let side = match std::env::var("ACCORDO_TILE").as_deref() {
         Ok("left") => 0.0,
         Ok("right") => 1.0,
@@ -74,6 +75,25 @@ pub fn window_base() -> window::Settings {
     }
 }
 
+/// The main window: every opening of it — at start, and again from the tray (app/system.rs).
+pub fn main_window_settings() -> window::Settings {
+    let size = Size::new(1400.0, 880.0);
+    // Screenshots of long pages: ACCORDO_SIZE=1400x2000.
+    #[cfg(feature = "dev-screenshot")]
+    let size = std::env::var("ACCORDO_SIZE")
+        .ok()
+        .and_then(|v| v.split_once('x').and_then(|(w, h)| Some(Size::new(w.parse().ok()?, h.parse().ok()?))))
+        .unwrap_or(size);
+    window::Settings {
+        size,
+        min_size: Some(Size::new(960.0, 600.0)),
+        position: window::Position::Centered,
+        // Frameless, like the Tauri shell: the dark top bar is the title bar.
+        decorations: false,
+        ..window_base()
+    }
+}
+
 use app::App;
 
 pub fn main() -> iced::Result {
@@ -87,6 +107,18 @@ pub fn main() -> iced::Result {
         libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
     devtools::log_layer::init();
+    // Started with the computer (system/autostart.rs): maybe straight into the tray.
+    let autostarted = std::env::args().any(|a| a == system::autostart::FLAG);
+    // Already running (in the tray, say)? It shows its window; this copy is done. Screenshot runs
+    // are copies of their own.
+    #[cfg(feature = "dev-screenshot")]
+    let solo = std::env::var_os("ACCORDO_SCREENSHOT").is_some();
+    #[cfg(not(feature = "dev-screenshot"))]
+    let solo = false;
+    if !solo && system::instance::claim() == system::instance::Start::Handed {
+        tracing::info!("Accordo is already running: showing its window");
+        return Ok(());
+    }
     // The core reports its requests and socket frames into this panel (logcat on a phone).
     devtools::install();
     // Sessions and chat keys go to the OS credential store (the phone uses its Keystore).
@@ -99,37 +131,31 @@ pub fn main() -> iced::Result {
     // Screenshot runs with a demo user don't touch the real saved session.
     #[cfg(feature = "dev-screenshot")]
     let saved = saved.filter(|_| std::env::var_os("ACCORDO_DEMO_USER").is_none());
-    let size = Size::new(1400.0, 880.0);
-    // Screenshots of long pages: ACCORDO_SIZE=1400x2000.
-    #[cfg(feature = "dev-screenshot")]
-    let size = std::env::var("ACCORDO_SIZE")
-        .ok()
-        .and_then(|v| v.split_once('x').and_then(|(w, h)| Some(Size::new(w.parse().ok()?, h.parse().ok()?))))
-        .unwrap_or(size);
     // A daemon, not a one-window application: the developer tools open in a window of their own
-    // (F12). The main window is opened here; closing it quits (App::window_closed).
-    let main_window = window::Settings {
-        size,
-        min_size: Some(Size::new(960.0, 600.0)),
-        position: window::Position::Centered,
-        // Frameless, like the Tauri shell: the dark top bar is the title bar.
-        decorations: false,
-        ..window_base()
-    };
+    // (F12), and the main window can close while the app runs on in the tray (app/system.rs).
     let mut application = iced::daemon(
         move || {
             let (mut app, boot) = App::new(saved.clone(), store.clone());
-            let (id, open) = window::open(main_window.clone());
-            app.main_window = Some(id);
-            (app, iced::Task::batch([open.then(tile), boot]))
+            // Started with the computer, with "start in the tray" on: no window until it's asked
+            // for (if there's no tray after all, TrayReady opens it).
+            let hidden = autostarted && app.store.tray && app.store.start_hidden;
+            let open = if hidden { iced::Task::none() } else { app.open_main_window() };
+            let tray = app.start_tray();
+            (app, iced::Task::batch([open, boot, tray]))
         },
         // After every update: load the avatars the views asked for…
         |app: &mut App, m| {
             let task = app.update(m);
             let api = app.session.as_ref().map(crate::api::auth::Session::api);
-            // …and the balances a form on screen is missing (app/holdings.rs).
+            // …and the balances a form on screen is missing (app/holdings.rs)…
             let holdings = app.pump_holdings();
-            iced::Task::batch([task, avatars::pump(api.as_ref()), holdings])
+            // …and the chat windows and the app's windows kept in step (app/chat_windows.rs)…
+            let settle = app.settle();
+            // …and the tray's unread dot.
+            if app.tray_up {
+                system::tray::set_unread(if app.session.is_some() { pages::chat_page::unread_total(&app.chat) } else { 0 });
+            }
+            iced::Task::batch([task, avatars::pump(api.as_ref()), holdings, settle])
         },
         App::view_window,
     )

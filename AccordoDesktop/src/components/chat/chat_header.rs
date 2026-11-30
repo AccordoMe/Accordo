@@ -15,7 +15,8 @@ use crate::components::ui::{icon, El};
 use crate::icons;
 use crate::theme::*;
 
-pub fn view(room: &ChatRoomItem, me: i64, requests: i64, members_open: bool, search_open: bool) -> El<'_> {
+/// `pop_out`: offer to open it in a window of its own (the main window's header).
+pub fn view(room: &ChatRoomItem, me: i64, requests: i64, members_open: bool, search_open: bool, pop_out: bool) -> El<'_> {
     let subtitle: El = match display::kind(room) {
         RoomKind::Dm => match display::partner(room, me) {
             Some(p) => {
@@ -35,8 +36,14 @@ pub fn view(room: &ChatRoomItem, me: i64, requests: i64, members_open: bool, sea
         }
     };
     let mut name = row![text(display::title(room, me)).size(15).font(BOLD).color(Color::WHITE)].spacing(6).align_y(Alignment::Center);
+    // The lock opens Room Security (keys, fingerprints, rotation).
     if display::is_encrypted_room(room) {
-        name = name.push(icon(icons::lock(), 11, GREEN));
+        name = name.push(
+            button(icon(icons::lock(), 12, GREEN))
+                .padding([3, 5])
+                .style(ghost(6.0, rgba(0x10b981, 0.15)))
+                .on_press(Message::Chat(ChatMsg::Security(crate::components::chat::room_security::SecurityMsg::Open))),
+        );
     }
     // Search this chat (lit while its panel is open).
     let search = button(center(icon(icons::search(), 17, if search_open { Color::WHITE } else { MUTED })))
@@ -77,10 +84,16 @@ pub fn view(room: &ChatRoomItem, me: i64, requests: i64, members_open: bool, sea
         Some(p) => iced::widget::mouse_area(who).on_press(Message::Chat(ChatMsg::OpenProfile(Box::new(p.clone())))).interaction(iced::mouse::Interaction::Pointer).into(),
         None => who.into(),
     };
+    let window: El = if pop_out {
+        button(center(icon(icons::app_window(), 17, MUTED))).width(34).height(34).padding(0).style(ghost(8.0, rgba(0xffffff, 0.06))).on_press(Message::Chat(ChatMsg::PopOut(room.room_key.clone()))).into()
+    } else {
+        space().width(0).into()
+    };
     container(
         row![
             who,
             space().width(Fill),
+            window,
             button(center(icon(icons::pin(), 17, MUTED))).width(34).height(34).padding(0).style(ghost(8.0, rgba(0xffffff, 0.06))).on_press(Message::Chat(ChatMsg::OpenPinned)),
             search,
             members_button(room, members_open),

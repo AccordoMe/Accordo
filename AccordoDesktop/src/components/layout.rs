@@ -25,7 +25,7 @@ pub fn app<'a>(app: &'a App, session: &'a Session) -> El<'a> {
         #[cfg(feature = "crowdfund")]
         Nav::Crowdfund => crowdfund_page::view(&app.crowdfund, app.token_field(app.crowdfund.token.as_ref()), app.native_symbol(), &session.user.username),
         Nav::Settings => {
-            settings_page::view(&session.user, session.user.limits(&app.chat.rooms.rooms), &app.settings, &app.chat_key, vault_status(app))
+            settings_page::view(&session.user, session.user.limits(&app.chat.rooms.rooms), &app.settings, &app.chat_key, vault_status(app), (app.store.sounds, app.store.system_notifications, app.store.notify_preview))
         }
         // A section this build doesn't have (Navigate never opens one).
         #[cfg(not(all(feature = "drops", feature = "crowdfund")))]
@@ -90,7 +90,7 @@ pub fn app<'a>(app: &'a App, session: &'a Session) -> El<'a> {
     if let Some(w) = &app.orgs.window {
         layers = layers.push(super::org_modal::view(w, &app.orgs, session.user.id));
     }
-    if let Some(picker) = &app.picker {
+    if let Some(picker) = app.picker.as_ref().filter(|_| app.overlay_here(None)) {
         layers = layers.push(super::file_picker::view(picker));
     }
     // A module's request waiting on the user: its window over everything.

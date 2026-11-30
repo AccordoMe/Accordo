@@ -17,6 +17,30 @@ impl App {
         let Some(session) = self.session.clone() else { return Task::none() };
         let settings = &mut self.settings;
         match msg {
+            // Settings → Notifications: kept in the store (system/notify.rs reads them).
+            SettingsMsg::Sounds(on) => {
+                self.store.sounds = on;
+                return self.save_store();
+            }
+            SettingsMsg::SystemNotifications(on) => {
+                self.store.system_notifications = on;
+                return self.save_store();
+            }
+            SettingsMsg::Preview(on) => {
+                self.store.notify_preview = on;
+                return self.save_store();
+            }
+            SettingsMsg::DownloadKeyFile => {
+                // Only the account's own key (a different one here would be the wrong backup).
+                let Some(keypair) = self.chat_key.keypair().cloned() else {
+                    return self.toasts.show(Kind::Info, "Your chat key isn't on this computer, so there's nothing to save. Restore it first (Settings → Chat encryption).");
+                };
+                return Task::perform(crate::e2ee::account::save_key_file(session.user.username.clone(), keypair), |r| Message::Settings(SettingsMsg::KeyFileSaved(r)));
+            }
+            SettingsMsg::KeyFileSaved(Ok(path)) => {
+                return self.toasts.show(Kind::Success, format!("Key file saved: {path}. Keep it somewhere safe and private — it opens your encrypted chats."));
+            }
+            SettingsMsg::KeyFileSaved(Err(e)) => return self.toasts.show(Kind::Error, format!("Couldn't save the key file: {e}")),
             SettingsMsg::SessionsLoaded(Ok(list)) => settings.sessions = Some(list),
             SettingsMsg::SessionsLoaded(Err(e)) => {
                 settings.sessions = Some(Vec::new());
@@ -92,6 +116,8 @@ impl App {
             Task::perform(webhooks::status(s.api()), |r| Message::Settings(SettingsMsg::WebhooksLoaded(r))),
             // The limits' counts come with /me: fresh ones for the profile card.
             Task::perform(crate::api::auth::me(s.api()), |v| Message::Data(DataMsg::UserRefreshed(v))),
+            // The banner isn't in /me (too big for it): from the public profile.
+            Task::perform(crate::api::chat::get_user_profile(s.api(), s.user.id.to_string()), |r| Message::Avatar(AvatarMsg::BannerLoaded(r.map(|u| u.banner).map_err(|e| e.message)))),
         ])
     }
 

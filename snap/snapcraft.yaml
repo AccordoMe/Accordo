@@ -41,6 +41,10 @@ apps:
     # bin/accordo-launch: the snap's own libraries on the path, then the app.
     command: bin/accordo-launch
     desktop: usr/share/applications/me.accordo.Accordo.desktop
+    # "Start with the computer" (App settings): the app writes this file into its own
+    # $SNAP_USER_DATA/.config/autostart, and snapd starts it at login with the Exec line's
+    # arguments (--autostart: maybe straight into the tray) — src/system/autostart.rs.
+    autostart: me.accordo.Accordo.desktop
     # Wayland/X11, the GPU (wgpu), fonts, themes, opening links in the browser.
     extensions: [gnome]
     plugs:

@@ -88,6 +88,54 @@ pub async fn expire(account: String, keep: Keep) -> Result<bool, String> {
     blocking(move || keystore::expire(&account, keep.lifetime, chrono::Utc::now().timestamp_millis(), keep.started_ms)).await
 }
 
+/// "Download key file" (exportE2EEBackupFile): the web's JSON exactly, so either app loads it.
+/// Saved into Downloads, readable by this user only — it holds the private key. The path written.
+pub async fn save_key_file(username: String, keypair: DeviceKeypair) -> Result<String, String> {
+    let now = chrono::Utc::now();
+    let text = key_file(&username, &keypair, now)?;
+    let who: String = username.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-')).collect();
+    let name = format!("accordo_e2ee_keys_{}_{}", if who.is_empty() { "backup" } else { &who }, now.format("%Y-%m-%d"));
+    blocking(move || write_private(&name, text.as_bytes())).await
+}
+
+/// The key file's text (what parse_key_file reads back).
+pub fn key_file(username: &str, keypair: &DeviceKeypair, now: chrono::DateTime<chrono::Utc>) -> Result<String, String> {
+    let jwk = |text: &str| serde_json::from_str::<Value>(text).map_err(|_| "The chat key on this computer is damaged.".to_string());
+    let file = json!({
+        "app": "Accordo",
+        "type": "e2ee_keypair_backup",
+        "version": "1.0",
+        "username": username,
+        "exported_at": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "public_key": jwk(&keypair.public_jwk)?,
+        "private_key": jwk(&keypair.private_jwk)?,
+    });
+    serde_json::to_string_pretty(&file).map_err(|e| e.to_string())
+}
+
+/// `<Downloads>/<stem>.json` (or "<stem> (1).json" if taken), created owner-only.
+fn write_private(stem: &str, bytes: &[u8]) -> Result<String, String> {
+    use std::io::Write;
+    let dir = crate::media::downloads_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't open {}: {e}", dir.display()))?;
+    let mut n = 0;
+    loop {
+        let path = dir.join(if n == 0 { format!("{stem}.json") } else { format!("{stem} ({n}).json") });
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        match open.open(&path) {
+            Ok(mut f) => {
+                f.write_all(bytes).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+                return Ok(path.display().to_string());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+            Err(e) => return Err(format!("Couldn't write {}: {e}", path.display())),
+        }
+    }
+}
+
 /// Forgets the key on this computer.
 pub async fn forget(account: String) -> Result<(), String> {
     blocking(move || keystore::delete(&account)).await
