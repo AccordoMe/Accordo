@@ -380,6 +380,41 @@ pub async fn delete_waitlist_entry(api: Api, id: i64) -> ApiResult<Value> {
     api.delete(&format!("/api/admin/waitlist/{id}")).await
 }
 
+// ── activity ──
+
+/// One line of the activity counts: a name (an app, a version, a country…) and how many people.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Count {
+    pub name: String,
+    pub people: i64,
+}
+
+/// Who's been using Accordo lately (GET /api/admin/activity): people — not devices — active in
+/// the last `days`, by app, version, how the desktop app was installed, and country; and for the
+/// desktop app its Linux, desktop and display (fewer than three people in a country, Linux or
+/// desktop: "other"; not shared: "unknown").
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Activity {
+    pub days: i64,
+    pub people: i64,
+    pub clients: Vec<Count>,
+    pub versions: Vec<Count>,
+    pub installs: Vec<Count>,
+    pub countries: Vec<Count>,
+    /// "ubuntu 24.04"…
+    pub systems: Vec<Count>,
+    /// "GNOME", "KDE"…
+    pub desktops: Vec<Count>,
+    /// "wayland" | "x11"
+    pub displays: Vec<Count>,
+}
+
+pub async fn activity(api: Api, days: u32) -> ApiResult<Activity> {
+    api.get(&format!("/api/admin/activity?days={days}")).await
+}
+
 // ── users ──
 
 pub async fn list_users(api: Api) -> ApiResult<Vec<AdminUser>> {

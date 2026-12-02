@@ -27,6 +27,7 @@ description: |
   A native app (Rust, no web view). Open source under the GPL.
 license: GPL-3.0-or-later
 website: https://accordo.me
+contact: support@accordo.me
 source-code: https://github.com/AccordoMe/Accordo
 issues: https://github.com/AccordoMe/Accordo/issues
 icon: AccordoDesktop/assets/linux/accordo-icon-512.png

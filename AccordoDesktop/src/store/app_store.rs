@@ -321,6 +321,12 @@ pub struct AppStore {
     pub system_notifications: bool,
     /// …and with the message's text (off: "New message").
     pub notify_preview: bool,
+    /// The country (worked out from the time zone, system/country.rs) goes with requests, for the
+    /// server's activity counts.
+    pub share_country: bool,
+    /// The Linux, desktop and Wayland/X11 (system/platform.rs) go with requests, for the same
+    /// counts.
+    pub share_system: bool,
     /// How long a chat key stays on this computer (App settings → Storage); only for accounts
     /// with a backup on Accordo.
     pub chat_key_lifetime: crate::e2ee::keystore::Lifetime,
@@ -392,6 +398,8 @@ impl Default for AppStore {
             sounds: true,
             system_notifications: true,
             notify_preview: true,
+            share_country: true,
+            share_system: true,
             chat_key_lifetime: Default::default(),
             shortcuts: true,
             hotkeys: Default::default(),

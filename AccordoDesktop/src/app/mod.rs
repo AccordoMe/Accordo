@@ -45,6 +45,7 @@ mod session;
 mod settings;
 mod system;
 mod tx;
+pub mod sol;
 mod wallet;
 mod windows;
 
@@ -68,6 +69,7 @@ use crate::components::key_backup_modal::{self, KeyBackupMsg, Mode as KeyMode};
 use crate::e2ee::account::{self as chat_key, ChatKey};
 use crate::e2ee::crypto::DeviceKeypair;
 use crate::components::app_settings_modal::{self, AppSettingsMsg};
+use crate::update;
 use crate::components::chain_settings::{self, ChainSettingsMsg};
 use crate::components::token_picker::{self, TokenPickerMsg};
 use crate::components::devtools_panel::{self, DevMsg};
@@ -170,6 +172,12 @@ pub enum Message {
     /// The contacts window (@ in an address field, or Ctrl+Shift+T).
     Contacts(crate::components::contact_picker::ContactsMsg),
     OpenWallet,
+    /// A Solana balance read has answered.
+    SolArrived(String, Result<(u64, Vec<crate::sol::TokenBalance>), String>),
+    /// While the wallet drawer is open: read the active Solana wallet again when the old value ages.
+    SolTick,
+    /// Settings → About: GitHub answered (or didn't).
+    UpdateChecked(Result<update::Release, String>),
     CloseWallet,
     Cheques(ChequesMsg),
     Lists(crate::components::finance::records::ListsMsg),
@@ -230,6 +238,11 @@ pub struct App {
     /// The code typed on the confirm-your-email screen (see `awaiting_email`).
     pub verify_email: crate::pages::verify_email::State,
     pub chat: chat_page::State,
+    /// Solana balances by address — read-only, and only for the active wallet (`sol`).
+    pub sol_holdings: HashMap<String, sol::Holding>,
+    /// Settings → About: the last answer from GitHub (None: not asked yet in this run).
+    pub update_check: Option<Result<update::Release, String>>,
+    pub update_checking: bool,
     pub nav: Nav,
     pub rail_hidden: bool,
     pub profile_open: bool,
@@ -351,6 +364,9 @@ impl App {
             login: login::State::default(),
             verify_email: Default::default(),
             chat: chat_page::State::new(0, String::new()),
+            sol_holdings: HashMap::new(),
+            update_check: None,
+            update_checking: false,
             nav: Nav::Chat,
             rail_hidden: false,
             profile_open: false,
@@ -554,12 +570,33 @@ impl App {
             Message::Settings(SettingsMsg::OpenKeyBackup(mode)) => self.key_backup = Some(key_backup_modal::State::new(mode)),
             Message::Settings(msg) => return self.settings_update(msg),
             Message::KeyBackup(msg) => return self.key_backup_update(msg),
-            Message::Picker(PickerMsg::Open(purpose)) => self.picker = Some(file_picker::State::new(purpose)),
+            Message::Picker(PickerMsg::Open(purpose)) => {
+                let st = file_picker::State::new(purpose);
+                let dir = st.dir.clone();
+                self.picker = Some(st);
+                // The path field first: pasting ~/.config/… is the common way in.
+                return Task::batch([iced::widget::operation::focus(file_picker::PATH_ID), self.picker_load(dir)]);
+            }
             Message::Picker(PickerMsg::Close) => self.picker = None,
+            Message::Picker(PickerMsg::GoTyped) => {
+                // Enter in the path bar: a folder to open (load it), a file taken, or an error shown.
+                let next = self.picker.as_mut().and_then(|p| p.go_typed());
+                if let Some(dir) = next {
+                    return self.picker_load(dir);
+                }
+            }
             Message::Picker(PickerMsg::Confirm) => return self.picked_file(),
             Message::Picker(msg) => {
-                if let Some(p) = self.picker.as_mut() {
+                let reload = if let Some(p) = self.picker.as_mut() {
                     p.update(msg);
+                    p.loading
+                } else {
+                    false
+                };
+                if reload {
+                    if let Some(dir) = self.picker.as_ref().map(|p| p.dir.clone()) {
+                        return self.picker_load(dir);
+                    }
                 }
             }
             Message::UsageTick => self.usage.sample(self.chat.media.stats()),
@@ -601,7 +638,14 @@ impl App {
             Message::OpenWallet => {
                 self.wallet_open = true;
                 self.profile_open = false;
+                return self.sol_refresh(true);
             }
+            Message::UpdateChecked(result) => {
+                self.update_checking = false;
+                self.update_check = Some(result);
+            }
+            Message::SolArrived(who, result) => self.sol_arrived(who, result),
+            Message::SolTick => return self.sol_refresh(false),
             Message::CloseWallet => {
                 self.wallet_open = false;
                 self.wallet_ui.menu = None;
@@ -706,6 +750,16 @@ impl App {
                             self.usage.sample(self.chat.media.stats());
                         }
                     }
+                    AppSettingsMsg::CheckUpdates => {
+                        self.update_checking = true;
+                        self.update_check = None;
+                        return Task::perform(update::check(), Message::UpdateChecked);
+                    }
+                    AppSettingsMsg::OpenRelease(url) => {
+                        if open::that_detached(&url).is_err() {
+                            return self.toasts.show(Kind::Info, format!("Open {url} in your browser"));
+                        }
+                    }
                     AppSettingsMsg::Tab(t) => {
                         self.app_settings_tab = t;
                         self.hotkey_recording = None;
@@ -748,6 +802,14 @@ impl App {
                             Pref::Tray => s.tray = on,
                             Pref::CloseToTray => s.close_to_tray = on,
                             Pref::StartHidden => s.start_hidden = on,
+                            Pref::ShareCountry => {
+                                s.share_country = on;
+                                crate::api::client::set_country(if on { crate::system::country::current() } else { None });
+                            }
+                            Pref::ShareSystem => {
+                                s.share_system = on;
+                                crate::api::client::set_system_info(if on { crate::system::platform::current() } else { None });
+                            }
                         }
                         self.apply_prefs();
                         let tray = if pref == Pref::Tray { self.tray_switched(on) } else { Task::none() };
@@ -983,7 +1045,7 @@ impl App {
             };
             layers.push(chain_settings::view(view));
         } else if self.app_settings_open {
-            let view = app_settings_modal::View { tab: self.app_settings_tab, store: &self.store, server: self.session.as_ref().map(|s| s.base.as_str()), usage: &self.usage, modules: self.modules(), developer: self.session.as_ref().map(|s| s.user.is_developer), devtools_open: self.devtools.open, recording: self.hotkey_recording, note: self.hotkey_note.as_ref(), wallet_kept_until: self.wallet_session.lock_at.filter(|_| self.wallet_session.unlocked()), chat_key: self.session.as_ref().map(|s| app_settings_modal::ChatKeyInfo { here: matches!(self.chat_key, ChatKey::Ready(_) | ChatKey::Different(_)), has_backup: s.user.has_key_backup }), autostart: self.autostart_on, tray_up: self.tray_up };
+            let view = app_settings_modal::View { tab: self.app_settings_tab, store: &self.store, server: self.session.as_ref().map(|s| s.base.as_str()), usage: &self.usage, modules: self.modules(), developer: self.session.as_ref().map(|s| s.user.is_developer), devtools_open: self.devtools.open, recording: self.hotkey_recording, note: self.hotkey_note.as_ref(), wallet_kept_until: self.wallet_session.lock_at.filter(|_| self.wallet_session.unlocked()), chat_key: self.session.as_ref().map(|s| app_settings_modal::ChatKeyInfo { here: matches!(self.chat_key, ChatKey::Ready(_) | ChatKey::Different(_)), has_backup: s.user.has_key_backup }), autostart: self.autostart_on, tray_up: self.tray_up, update_checking: self.update_checking, update_check: self.update_check.as_ref() };
             layers.push(app_settings_modal::view(view));
         }
         if self.admin.open && self.session.as_ref().is_some_and(|s| s.user.is_admin) {
@@ -1061,10 +1123,34 @@ impl App {
         Task::perform(data::tokens(session.api(), self.chain_id.clone()), |v| Message::Data(DataMsg::TokensLoaded(v)))
     }
 
+    /// Reads the picker's folder on a worker thread: a folder on a slow or dying disk must not
+    /// freeze the window.
+    fn picker_load(&self, dir: std::path::PathBuf) -> Task<Message> {
+        let Some(p) = self.picker.as_ref() else { return Task::none() };
+        let (purpose, hidden, all) = (p.purpose, p.show_hidden, p.all_files);
+        let wanted = dir.clone();
+        Task::perform(
+            async move {
+                let read = dir;
+                tokio::task::spawn_blocking(move || file_picker::entries(&read, purpose, hidden, all))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r)
+            },
+            move |res| Message::Picker(PickerMsg::Loaded(wanted.clone(), res)),
+        )
+    }
+
     /// A file was chosen in the picker: act on it for what it was asked for.
     fn picked_file(&mut self) -> Task<Message> {
         let (Some(picker), Some(session)) = (self.picker.as_mut(), self.session.as_ref()) else { return Task::none() };
-        let Some(path) = picker.selected.clone() else { return Task::none() };
+        // A folder picker has nothing "selected": the folder on screen is the answer.
+        let path = if picker.purpose.folders() {
+            picker.dir.clone()
+        } else {
+            let Some(path) = picker.selected.clone() else { return Task::none() };
+            path
+        };
         match picker.purpose {
             Purpose::ChatKeyFile => {
                 let contents = match std::fs::metadata(&path) {
@@ -1097,6 +1183,24 @@ impl App {
                     async move { tokio::task::spawn_blocking(move || crate::avatars::file_to_banner_data_url(&path)).await.map_err(|e| e.to_string())? },
                     |r| Message::Avatar(AvatarMsg::Ready(Purpose::ProfileBanner, r)),
                 )
+            }
+            Purpose::WalletFolder => {
+                let folder = picker.dir.clone();
+                self.picker = None;
+                Task::perform(
+                    async move { tokio::task::spawn_blocking(move || crate::wallets::vault_file::detect(&folder)).await.map_err(|e| e.to_string())? },
+                    |r| Message::Wallet(crate::components::wallet_panel::WalletMsg::ImportVault(r)),
+                )
+            }
+            Purpose::WalletImport => {
+                self.picker = None;
+                // The modal may have been closed while the picker was open: then the file is ignored.
+                if let Some(im) = self.wallet_ui.import.as_mut() {
+                    if let Err(e) = im.load_file(&path) {
+                        im.error = Some(e);
+                    }
+                }
+                Task::none()
             }
             Purpose::Attachment => {
                 self.picker = None;
@@ -1239,6 +1343,7 @@ impl App {
             && matches!(self.chat_key, ChatKey::Ready(_))
             && self.session.as_ref().is_some_and(|s| s.user.has_key_backup))
         .then(|| iced::time::every(std::time::Duration::from_secs(300)).map(|_| Message::Session(SessionMsg::ChatKeyClock)));
+        let sol_clock = self.wallet_open.then(|| iced::time::every(sol::FRESH).map(|_| Message::SolTick));
         let holdings_clock = self.form_page().then(|| iced::time::every(holdings::TICK).map(|_| Message::HoldingsTick));
         let usage_clock = (self.app_settings_open && self.app_settings_tab == app_settings_modal::Tab::About)
             .then(|| iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::UsageTick));
@@ -1248,7 +1353,7 @@ impl App {
                 _ => None,
             })
         });
-        Subscription::batch([Some(keys), closed, avatars, live, dev, anim, typing_clock, drops, wallet_clock, chat_key_clock, reveal_clock, focus, system, usage_clock, holdings_clock].into_iter().flatten())
+        Subscription::batch([Some(keys), closed, avatars, live, dev, anim, typing_clock, drops, wallet_clock, chat_key_clock, reveal_clock, focus, system, usage_clock, holdings_clock, sol_clock].into_iter().flatten())
     }
 }
 

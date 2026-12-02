@@ -26,6 +26,8 @@ mod icons;
 mod media;
 mod module_host;
 mod modules;
+mod sol;
+mod update;
 mod wallets;
 mod pages;
 mod player;
@@ -125,6 +127,20 @@ pub fn main() -> iced::Result {
     store::secrets::install();
     // UI scale, Developer mode, the accounts on this computer… (the web keeps the same in localStorage).
     let store = store::app_store::AppStore::load();
+    // Who's calling (the server names sessions and counts activity by it), and the country if
+    // that's shared — before the first request.
+    let install = if system::snap::in_snap() {
+        Some("snap")
+    } else if std::env::var_os("APPIMAGE").is_some() {
+        Some("appimage")
+    } else if cfg!(debug_assertions) {
+        Some("dev")
+    } else {
+        None
+    };
+    api::client::set_client("AccordoDesktop", env!("CARGO_PKG_VERSION"), install);
+    api::client::set_country(store.share_country.then(system::country::current).flatten());
+    api::client::set_system_info(store.share_system.then(system::platform::current).flatten());
     // Read before the window opens: the open account's remembered sign-in goes straight to the app.
     let previous = store.active_account.as_deref().and_then(|k| store.account(k)).map(|a| a.previous_key());
     let saved = api::session_store::load(store.active_account.as_deref(), previous.as_deref());

@@ -1262,6 +1262,10 @@ fn update_inner(state: &mut State, message: ChatMsg, api: &Api) -> (Task<Message
             let Some(gst) = crate::player::gst() else {
                 return (Task::none(), Some("Recording needs GStreamer here (install gstreamer1.0-tools and its plugins)".into()));
             };
+            // In the snap: the microphone (and the camera) have to be allowed first.
+            if let Some(why) = crate::system::snap::recording_blocked(kind == crate::recorder::Kind::Note) {
+                return (Task::none(), Some(why));
+            }
             let file = crate::recorder::temp_file();
             state.view.panel = None;
             let (task, handle) = Task::run(crate::recorder::record(gst, kind, file.clone()), move |e| msg(ChatMsg::Recording(e))).abortable();

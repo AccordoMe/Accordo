@@ -115,9 +115,10 @@ mod imp {
 
     /// The desktop entry the shell knows the app by: the snap's is `<snap>_<app>.desktop`.
     fn desktop_entry() -> String {
-        match std::env::var("SNAP_INSTANCE_NAME") {
-            Ok(snap) if !snap.is_empty() => format!("{snap}_accordo"),
-            _ => crate::APP_ID.to_string(),
+        if crate::system::snap::in_snap() {
+            format!("{}_accordo", crate::system::snap::name())
+        } else {
+            crate::APP_ID.to_string()
         }
     }
 

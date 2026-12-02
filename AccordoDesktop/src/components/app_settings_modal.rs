@@ -60,11 +60,18 @@ pub enum Pref {
     Tray,
     CloseToTray,
     StartHidden,
+    /// Privacy: the country with requests (system/country.rs).
+    ShareCountry,
+    ShareSystem,
 }
 
 #[derive(Debug, Clone)]
 pub enum AppSettingsMsg {
     Open,
+    /// About: ask GitHub whether a newer version is out.
+    CheckUpdates,
+    /// About: open the release page (or the repository) in the browser.
+    OpenRelease(String),
     Close,
     Tab(Tab),
     Scale(f32),
@@ -112,8 +119,14 @@ pub struct View<'a> {
     pub chat_key: Option<ChatKeyInfo>,
     /// General → System: the autostart entry is there; the tray icon is up.
     pub autostart: bool,
+    /// About: a check against GitHub is in flight, and its last answer.
+    pub update_checking: bool,
+    pub update_check: Option<&'a Result<crate::update::Release, String>>,
     pub tray_up: bool,
 }
+
+/// The tab body's scroll (the dev screenshots scroll it to the bottom).
+pub const SCROLL_ID: &str = "app-settings";
 
 fn msg(m: AppSettingsMsg) -> Message {
     Message::AppSettings(m)
@@ -277,6 +290,35 @@ fn privacy<'a>(v: &View<'a>) -> El<'a> {
                 .push(hotkeys::binding_of(&s.hotkeys, hotkeys::Action::HideScreen).map(|c| combo_chips(&c)))
                 .spacing(6)
                 .align_y(Alignment::Center),
+            ]
+            .spacing(8)
+            .into(),
+        ),
+        // What goes to the server about this app, for its session list and usage counts (the
+        // admin's Activity) — shown as it's sent.
+        section(
+            "TELEMETRY",
+            column![
+                setting("Count my country", "In Accordo's usage numbers. Worked out on this computer from its time zone — only the two letters (like UA) are sent, never your location or IP.", switch_for(s.share_country, Pref::ShareCountry)),
+                setting("Count my system", "Your Linux and its version, your desktop (GNOME, KDE…) and Wayland or X11 — so we know what to test on. Nothing else about this computer. (In the snap the Snap Store counts the Linux itself, so it isn't sent.)", switch_for(s.share_system, Pref::ShareSystem)),
+                container(
+                    column![
+                        text("Sent with every request").size(11).font(BOLD).color(FAINT),
+                        text({
+                            let mut lines = vec![crate::api::client::client_string()];
+                            lines.extend(crate::api::client::country().map(|c| format!("country {c}")));
+                            lines.extend(crate::api::client::system_info());
+                            lines.join("\n")
+                        })
+                        .size(12.5)
+                        .font(Font::MONOSPACE)
+                        .color(TEXT_BODY),
+                        text("The app, its version and how it was installed — for your list of sessions and for counting how many people use which version — and what's switched on above. Nothing about your chats, contacts or wallets.").size(11.5).color(TEXT_SECONDARY).line_height(1.4),
+                    ]
+                    .spacing(6),
+                )
+                .width(Fill)
+                .padding([10, 14]),
             ]
             .spacing(8)
             .into(),
@@ -645,10 +687,65 @@ fn about<'a>(v: &View<'a>) -> El<'a> {
             line("Renderer", backend),
         ]
         .spacing(8),
+        section("UPDATES", updates_section(v)),
         section("USAGE", usage_section(v.usage)),
         text("Third-party licences: THIRD_PARTY.md in the source.").size(11.5).color(FAINT),
     ]
     .spacing(20)
+    .into()
+}
+
+/// Settings → About: this build's version against what GitHub has. Asked only when the button is
+/// pressed — the app doesn't phone home on its own.
+fn updates_section<'a>(v: &View<'a>) -> El<'a> {
+    let current = crate::update::VERSION;
+    let (label, colour, action): (String, Color, Option<El<'a>>) = match (v.update_checking, v.update_check) {
+        (true, _) => ("Checking GitHub…".to_string(), TEXT_SECONDARY, None),
+        (false, None) => (format!("This build is {current}. Nothing leaves this computer unless you ask."), TEXT_SECONDARY, None),
+        (false, Some(Err(e))) => (e.clone(), DANGER_TEXT, None),
+        (false, Some(Ok(release))) => {
+            if crate::update::newer(current, &release.version) {
+                let when = release.date.clone().map(|d| format!(" · {d}")).unwrap_or_default();
+                let action = button(row![icon(icons::download(), 13, Color::WHITE), text(format!("Get {}", release.version)).size(12).font(SEMIBOLD)].spacing(6).align_y(Alignment::Center))
+                    .padding([6, 12])
+                    .style(tone_button(Tone::Accent))
+                    .on_press(msg(AppSettingsMsg::OpenRelease(release.url.clone())));
+                (format!("{} is out{when}.", release.version), hex(0x34d399), Some(action.into()))
+            } else {
+                (format!("You're on the latest ({current})."), hex(0x34d399), None)
+            }
+        }
+    };
+    let mut line = row![text(label).size(12.5).color(colour).width(Fill)].align_y(Alignment::Center);
+    if let Some(action) = action {
+        line = line.push(action);
+    }
+    let notes = match v.update_check {
+        Some(Ok(release)) if crate::update::newer(current, &release.version) => release.notes.as_deref().map(|n| {
+            let first: String = n.lines().filter(|l| !l.trim().is_empty()).take(3).collect::<Vec<_>>().join("\n");
+            first.chars().take(400).collect::<String>()
+        }),
+        _ => None,
+    };
+    let mut block = column![line].spacing(8);
+    if let Some(notes) = notes {
+        block = block.push(text(notes).size(11.5).color(TEXT_SECONDARY));
+    }
+    let check = match v.update_checking {
+        true => button(text("Checking…").size(12)).padding([6, 12]).style(secondary),
+        false => button(text(if v.update_check.is_some() { "Check again" } else { "Check for updates" }).size(12)).padding([6, 12]).style(secondary).on_press(msg(AppSettingsMsg::CheckUpdates)),
+    };
+    column![
+        row![
+            column![text("Accordo on GitHub").size(13).font(SEMIBOLD).color(Color::WHITE), text(format!("github.com/{}", crate::update::REPO)).size(11.5).color(FAINT)]
+                .spacing(2)
+                .width(Fill),
+            check,
+        ]
+        .align_y(Alignment::Center),
+        block,
+    ]
+    .spacing(10)
     .into()
 }
 
@@ -687,7 +784,7 @@ pub fn view<'a>(v: View<'a>) -> El<'a> {
     let (heading, sub) = match v.tab {
         Tab::General => ("General", "Startup and the server"),
         Tab::Appearance => ("Appearance", "Size and motion"),
-        Tab::Privacy => ("Privacy", "What shows on your screen"),
+        Tab::Privacy => ("Privacy", "What shows on your screen, and what the app sends"),
         Tab::Shortcuts => ("Shortcuts", "Do things without the mouse"),
         Tab::Modules => ("Modules", "The sections you use"),
         Tab::Developer => ("Developer", "Tools for building on Accordo"),
@@ -713,7 +810,7 @@ pub fn view<'a>(v: View<'a>) -> El<'a> {
     let main = column![
         container(header).padding(Padding { top: 20.0, right: 20.0, bottom: 14.0, left: 26.0 }),
         container(space().width(Fill).height(1)).style(rule),
-        scrollable(container(body).width(Fill).padding(Padding { top: 18.0, right: 26.0, bottom: 24.0, left: 26.0 })).height(Fill).style(thin_scroll),
+        scrollable(container(body).width(Fill).padding(Padding { top: 18.0, right: 26.0, bottom: 24.0, left: 26.0 })).id(SCROLL_ID).height(Fill).style(thin_scroll),
     ]
     .width(Fill);
     let window = container(row![side, main]).width(Length::Fixed(900.0)).height(Length::Fixed(620.0)).style(modal);

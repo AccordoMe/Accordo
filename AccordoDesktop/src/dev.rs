@@ -42,6 +42,8 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             if let Ok(name) = std::env::var("ACCORDO_DEMO_USER") {
                 let base = std::env::var("ACCORDO_API_URL").unwrap_or_else(|_| crate::api::client::DEFAULT_API_URL.into());
                 let mut user = User { username: name.clone(), email: Some(format!("{name}@accordo.me")), e2ee_public_key: Some("demo".into()), ..Default::default() };
+                // ACCORDO_LAYER=activity: an admin, for the Admin Console's Activity card.
+                user.is_admin = std::env::var("ACCORDO_LAYER").as_deref() == Ok("activity");
                 // A made-up organization, on the profile and in its Settings card.
                 user.orgs = vec![crate::api::orgs::OrgBrief { id: 1, name: "Northwind Labs".into(), verified: true, title: "Founder".into(), ..Default::default() }];
                 // ACCORDO_LAYER=orgs|neworg: made-up organizations on the rail; one's window, or the new one.
@@ -172,6 +174,23 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                         );
                     }
                     // A made-up group card (Suggested, not joined): "Ask to join".
+                    // ACCORDO_LAYER=activity: the Admin Console's Overview, with made-up activity counts.
+                    Ok("activity") => {
+                        use crate::api::admin::{Activity, Count};
+                        let c = |name: &str, people: i64| Count { name: name.into(), people };
+                        app.admin.open = true;
+                        app.admin.activity = Some(Ok(Activity {
+                            days: 7,
+                            people: 115,
+                            clients: vec![c("web", 70), c("desktop", 45), c("android", 5)],
+                            versions: vec![c("desktop 0.2.0", 40), c("desktop 0.1.0", 5), c("android 0.3.1", 5)],
+                            installs: vec![c("snap", 31), c("appimage", 9), c("dev", 5)],
+                            countries: vec![c("UA", 48), c("DE", 21), c("US", 14), c("PL", 9), c("other", 6), c("unknown", 17)],
+                            systems: vec![c("windows", 52), c("ubuntu 24.04", 18), c("macos", 12), c("unknown", 31), c("fedora 41", 6), c("other", 5)],
+                            desktops: vec![c("GNOME", 20), c("KDE", 12), c("other", 4), c("unknown", 9)],
+                            displays: vec![c("wayland", 33), c("x11", 9), c("unknown", 3)],
+                        }));
+                    }
                     Ok("teaser") => {
                         use crate::api::chat::{ChatRoomItem, RoomTeaser};
                         let at = (chrono::Utc::now() - chrono::Duration::hours(8)).format("%Y-%m-%dT%H:%M:%S").to_string();
@@ -439,6 +458,13 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
                             _ => Tab::General,
                         };
                         tasks.push(Task::batch([Task::done(Message::AppSettings(A::Open)), Task::done(Message::AppSettings(A::Tab(tab)))]));
+                        if std::env::var("ACCORDO_SCROLL").as_deref() == Ok("end") {
+                            use crate::components::app_settings_modal::SCROLL_ID;
+                            tasks.push(
+                                Task::perform(tokio::time::sleep(Duration::from_millis(600)), |_| ())
+                                    .then(|_| iced::widget::operation::snap_to(SCROLL_ID, iced::widget::operation::RelativeOffset { x: 0.0, y: 1.0 })),
+                            );
+                        }
                     }
                     // ACCORDO_LAYER=appshortcutsrec: Shortcuts, "Next unread chat" waiting for its keys, and
                     // Ctrl+C pressed (refused: it's for text) — the row's note.

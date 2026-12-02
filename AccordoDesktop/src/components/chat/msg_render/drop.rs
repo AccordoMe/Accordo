@@ -9,4 +9,5 @@ use crate::components::ui::El;
 pub fn card<'a>(m: &'a ChatMessageItem, feed: &Feed<'a>) -> Option<El<'a>> {
     let data = m.attachment_data.as_ref().filter(|a| a.get("encrypted").is_none() && a.is_object())?;
     Some(super::super::fund_cards::drop(data, feed.fund, feed.wallets))
+    
 }

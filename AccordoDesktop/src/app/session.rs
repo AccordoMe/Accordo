@@ -353,7 +353,9 @@ impl App {
                 }
             }
             SessionMsg::Saved(Err(e)) => {
-                return self.toasts.show(Kind::Info, format!("Couldn't remember the sign-in on this computer ({e}). You'll be asked to sign in next time."));
+                // In the snap, most likely the secret store isn't allowed yet: say how.
+                let why = crate::system::snap::secret_store_blocked().unwrap_or_else(|| format!("Couldn't remember the sign-in on this computer ({e}). You'll be asked to sign in next time."));
+                return self.toasts.show(Kind::Info, why);
             }
             SessionMsg::Saved(Ok(())) => {}
             SessionMsg::ChatKeyLoaded(loaded) => {

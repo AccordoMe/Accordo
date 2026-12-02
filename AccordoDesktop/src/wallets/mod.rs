@@ -4,6 +4,14 @@
 //! TON keys aren't in the desktop client yet.
 
 pub mod evm;
+pub mod phantom;
+pub mod sol;
+pub mod vault_file;
+
+/// The address of a pasted key on whichever chain it belongs to.
+pub fn address_of(key: &str) -> Option<String> {
+    evm::address_of(key).or_else(|| sol::address_of(key))
+}
 
 /// Which network an address belongs to (handleAddWallet): 0x… is EVM.
 pub fn chain_of(address: &str) -> &'static str {

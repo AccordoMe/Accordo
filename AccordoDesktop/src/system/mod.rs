@@ -8,8 +8,11 @@
 //! subscription (`App::subscription`).
 
 pub mod autostart;
+pub mod country;
 pub mod instance;
 pub mod notify;
+pub mod platform;
+pub mod snap;
 pub mod tray;
 
 use std::sync::{LazyLock, Mutex};

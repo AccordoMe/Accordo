@@ -7,6 +7,6 @@ Exec=accordo-native
 Icon=me.accordo.Accordo
 Terminal=false
 Categories=Network;InstantMessaging;
-Keywords=chat;messenger;crypto;wallet;cheque;invoice;
+Keywords=chat;messenger;crypto;wallet;cheque;invoice;payments;pay;crowdfunding;
 StartupWMClass=me.accordo.Accordo
 StartupNotify=true

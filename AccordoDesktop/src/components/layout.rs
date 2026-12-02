@@ -65,7 +65,9 @@ pub fn app<'a>(app: &'a App, session: &'a Session) -> El<'a> {
     if app.wallet_open {
         use crate::components::settings::master_vault;
         let status = vault_status(app);
+        let sol = app.sol_holding();
         let ctx = wallet_panel::Ctx {
+            sol,
             wallets: &app.store.wallets,
             active: app.store.active_wallet_id.as_deref(),
             has_password: status.has_password,
@@ -82,6 +84,9 @@ pub fn app<'a>(app: &'a App, session: &'a Session) -> El<'a> {
         }
         if let Some((r, w)) = app.wallet_ui.reveal.as_ref().and_then(|r| find(&r.wallet_id).map(|w| (r, w))) {
             layers = layers.push(wallet_panel::reveal_view(r, w));
+        }
+        if let Some(im) = app.wallet_ui.import.as_ref() {
+            layers = layers.push(wallet_panel::import_view(im));
         }
     }
     if let Some(state) = &app.key_backup {

@@ -21,7 +21,7 @@ fn path() -> Option<PathBuf> {
 /// What the entry runs: the snap's command (snapd reads only the arguments), an AppImage's file,
 /// or this program — quoted as the Desktop Entry spec wants.
 fn exec() -> String {
-    let program = if std::env::var_os("SNAP").is_some() {
+    let program = if crate::system::snap::in_snap() {
         "accordo".to_string()
     } else {
         std::env::var_os("APPIMAGE").map(PathBuf::from).or_else(|| std::env::current_exe().ok()).map(|p| p.display().to_string()).unwrap_or_else(|| "accordo".into())

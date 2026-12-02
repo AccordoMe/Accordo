@@ -38,17 +38,73 @@ fn tls_config() -> rustls::ClientConfig {
         .with_no_client_auth()
 }
 
-/// "AccordoDesktop/0.1.0 (Linux)": the server names sessions from the user agent
-/// ("… on Linux"), so the system goes in like a browser's would.
-fn user_agent() -> String {
-    let system = match std::env::consts::OS {
+/// Who's calling, as the app said before its first request (`set_client`).
+static CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn system() -> &'static str {
+    match std::env::consts::OS {
         "android" => "Android",
         "linux" => "Linux",
         "windows" => "Windows",
         "macos" => "Mac OS X",
         other => other,
-    };
-    format!("AccordoDesktop/{} ({system})", env!("CARGO_PKG_VERSION"))
+    }
+}
+
+/// The app's name and version, and how it was installed ("snap", "appimage", "dev"…), for the
+/// user agent: "AccordoDesktop/0.2.0 (Linux; snap)". The server names sessions from it ("… on
+/// Linux") and counts activity by app and version. Call before the first request: the HTTP client
+/// is built then.
+pub fn set_client(app: &str, version: &str, install: Option<&str>) {
+    let install = install.map(|i| format!("; {i}")).unwrap_or_default();
+    let _ = CLIENT.set(format!("{app}/{version} ({}{install})", system()));
+}
+
+/// "AccordoDesktop/0.1.0 (Linux)" until the app says who it is — the system goes in like a
+/// browser's would.
+fn user_agent() -> String {
+    CLIENT.get().cloned().unwrap_or_else(|| format!("AccordoDesktop/{} ({})", env!("CARGO_PKG_VERSION"), system()))
+}
+
+/// The country this computer is in, as the app worked it out (two letters) — sent as
+/// X-Accordo-Country for the server's activity counts. None: not shared.
+static COUNTRY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// What goes with every request as the user agent ("AccordoDesktop/0.2.0 (Linux; snap)") — for
+/// showing the user what's sent.
+pub fn client_string() -> String {
+    user_agent()
+}
+
+/// The country code going with requests now (None: not shared).
+pub fn country() -> Option<String> {
+    COUNTRY.read().ok().and_then(|c| c.clone())
+}
+
+/// Share this country code from now on (None: stop). Anything but two letters is dropped.
+pub fn set_country(code: Option<String>) {
+    let code = code.map(|c| c.trim().to_ascii_uppercase()).filter(|c| c.len() == 2 && c.chars().all(|ch| ch.is_ascii_uppercase()));
+    if let Ok(mut c) = COUNTRY.write() {
+        *c = code;
+    }
+}
+
+/// Which system this is, as the app worked it out ("os=ubuntu 24.04; desktop=GNOME;
+/// display=wayland") — sent as X-Accordo-System for the server's activity counts. None: not shared.
+static SYSTEM: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// The system details going with requests now (None: not shared).
+pub fn system_info() -> Option<String> {
+    SYSTEM.read().ok().and_then(|s| s.clone())
+}
+
+/// Share these system details from now on (None: stop). Only short printable ASCII goes — it's
+/// a header (anything else would fail every request); the server checks each part again.
+pub fn set_system_info(info: Option<String>) {
+    let info = info.map(|i| i.trim().to_string()).filter(|i| !i.is_empty() && i.len() <= 120 && i.chars().all(|c| c.is_ascii_graphic() || c == ' '));
+    if let Ok(mut s) = SYSTEM.write() {
+        *s = info;
+    }
 }
 
 /// An error to show the user: the server's `detail`, or what went wrong on the way.
@@ -261,6 +317,12 @@ impl Api {
         }
         if let Some(device) = DEVICE_ID.as_deref() {
             request = request.header("X-Accordo-Device", device);
+        }
+        if let Some(country) = COUNTRY.read().ok().and_then(|c| c.clone()) {
+            request = request.header("X-Accordo-Country", country);
+        }
+        if let Some(system) = SYSTEM.read().ok().and_then(|s| s.clone()) {
+            request = request.header("X-Accordo-System", system);
         }
         request
     }

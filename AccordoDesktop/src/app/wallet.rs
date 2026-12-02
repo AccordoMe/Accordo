@@ -43,15 +43,148 @@ impl App {
                     ui.generate(n);
                 }
             }
+            W::ImportOpen => {
+                let existing: Vec<String> = self.store.wallets.iter().map(|w| w.address.to_lowercase()).collect();
+                ui.import = Some(crate::components::wallet_panel::Import::new(existing));
+            }
+            W::ImportFile => {
+                use crate::components::file_picker::{PickerMsg, Purpose};
+                return Task::done(Message::Picker(PickerMsg::Open(Purpose::WalletImport)));
+            }
+            W::ImportFolder => {
+                use crate::components::file_picker::{PickerMsg, Purpose};
+                return Task::done(Message::Picker(PickerMsg::Open(Purpose::WalletFolder)));
+            }
+            W::ImportVault(result) => {
+                if let Some(im) = ui.import.as_mut() {
+                    match result {
+                        Ok(detected) => {
+                            if let Some(v) = &detected.passworder {
+                                im.iterations = v.iterations.to_string();
+                            }
+                            im.source = detected.wallet.to_string();
+                            im.error = None;
+                            im.vault = Some(detected);
+                        }
+                        Err(e) => im.error = Some(e),
+                    }
+                }
+            }
+            W::ImportIterations(v) => {
+                if let Some(im) = ui.import.as_mut() {
+                    im.iterations = v.chars().filter(char::is_ascii_digit).collect();
+                }
+            }
+            W::ImportHash(hash) => {
+                if let Some(im) = ui.import.as_mut() {
+                    im.hash = hash;
+                }
+            }
+            W::ImportCipher(cipher) => {
+                if let Some(im) = ui.import.as_mut() {
+                    im.cipher = cipher;
+                }
+            }
+            W::ImportPassword(v) => {
+                if let Some(im) = ui.import.as_mut() {
+                    im.password = zeroize::Zeroizing::new(v);
+                }
+            }
+            W::ImportCheck => {
+                let Some(im) = ui.import.as_mut() else { return Task::none() };
+                let Some(detected) = im.vault.clone() else { return self.toasts.show(Kind::Error, "Choose the folder with the wallet's database first") };
+                let Ok(iterations) = im.iterations.trim().parse::<u32>().map_err(|_| ()) else { return self.toasts.show(Kind::Error, "Iterations must be a number") };
+                let unseal = crate::wallets::vault_file::Unseal { hash: im.hash, cipher: im.cipher, iterations };
+                if im.password.is_empty() {
+                    return self.toasts.show(Kind::Error, "Enter the wallet's password");
+                }
+                im.busy = true;
+                im.error = None;
+                let password = im.password.clone();
+                // PBKDF2 at 600k rounds takes a moment: off the UI thread, like every other unlock.
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || crate::wallets::vault_file::open(&detected, &password, unseal))
+                            .await
+                            .map_err(|e| e.to_string())?
+                    },
+                    |r| Message::Wallet(crate::components::wallet_panel::WalletMsg::ImportChecked(r)),
+                );
+            }
+            W::ImportChecked(result) => {
+                if let Some(im) = ui.import.as_mut() {
+                    im.busy = false;
+                    match result {
+                        Ok(accounts) => {
+                            im.password = zeroize::Zeroizing::default();
+                            im.adopt(accounts);
+                        }
+                        Err(e) => im.error = Some(e),
+                    }
+                }
+            }
+            W::ImportKeys(action) => {
+                if let Some(im) = ui.import.as_mut() {
+                    im.keys.perform(action);
+                    im.scan();
+                }
+            }
+            W::ImportToggle(i) => {
+                if let Some(c) = ui.import.as_mut().and_then(|im| im.found.get_mut(i)) {
+                    if !c.duplicate {
+                        c.picked = !c.picked;
+                    }
+                }
+            }
+            W::ImportAll(on) => {
+                if let Some(im) = ui.import.as_mut() {
+                    for c in im.found.iter_mut().filter(|c| !c.duplicate) {
+                        c.picked = on;
+                    }
+                }
+            }
+            W::ImportCancel => ui.import = None,
+            W::ImportCommit => {
+                if !self.wallet_session.unlocked() {
+                    return self.toasts.show(Kind::Error, "Vault is locked");
+                }
+                let Some(im) = ui.import.take() else { return Task::none() };
+                let chosen: Vec<_> = im.found.into_iter().filter(|c| c.picked && !c.duplicate).collect();
+                if chosen.is_empty() {
+                    return self.toasts.show(Kind::Error, "Nothing selected");
+                }
+                let mut effect = None;
+                let mut added = 0usize;
+                for c in chosen {
+                    let vault = match self.wallet_session.seal(&c.key, self.store.encrypted_vault.as_ref()) {
+                        Ok(v) => v,
+                        Err(e) => return self.toasts.show(Kind::Error, e.to_string()),
+                    };
+                    let chain = crate::wallets::chain_of(&c.address);
+                    effect = Some(self.store.add_wallet(c.name, c.address, vault, chain.to_string()));
+                    added += 1;
+                }
+                let toast = self.toasts.show(Kind::Success, format!("{added} wallet(s) imported"));
+                return match effect {
+                    Some(effect) => Task::batch([sync(self, effect), toast]),
+                    None => toast,
+                };
+            }
             W::Regenerate => {
                 let n = self.store.wallets.len();
                 ui.generate(n);
             }
-            W::Solana => return self.apply(Effect::NotYet("Solana wallets")),
+            W::Chain(solana) => {
+                if ui.solana != solana {
+                    ui.solana = solana;
+                    let n = self.store.wallets.len();
+                    ui.generate(n);
+                }
+            }
             W::Name(v) => ui.name = v,
             W::Key(v) => {
                 let key = v.trim().to_string();
-                ui.address = crate::wallets::evm::address_of(&key).unwrap_or_default();
+                ui.address = crate::wallets::address_of(&key).unwrap_or_default();
                 ui.key = zeroize::Zeroizing::new(key);
             }
             W::Address(v) => ui.address = v,
@@ -73,14 +206,15 @@ impl App {
                     return self.toasts.show(Kind::Error, "All fields are required");
                 }
                 // The address must be the key's own: a typo here would send payments nowhere.
-                let derived = crate::wallets::evm::address_of(&ui.key);
+                let derived = crate::wallets::address_of(&ui.key);
                 if derived.as_deref().map(str::to_lowercase) != Some(address.to_lowercase()) {
                     return self.toasts.show(Kind::Error, "That address doesn't belong to this private key");
                 }
                 if self.store.wallets.iter().any(|w| w.address.eq_ignore_ascii_case(&address)) {
                     return self.toasts.show(Kind::Error, "This wallet is already in your list");
                 }
-                let key = zeroize::Zeroizing::new(crate::wallets::evm::normalize_key(&ui.key));
+                let stored = if address.starts_with("0x") { crate::wallets::evm::normalize_key(&ui.key) } else { crate::wallets::sol::normalize_key(&ui.key) };
+                let key = zeroize::Zeroizing::new(stored);
                 let vault = match self.wallet_session.seal(&key, self.store.encrypted_vault.as_ref()) {
                     Ok(v) => v,
                     Err(e) => return self.toasts.show(Kind::Error, e.to_string()),
@@ -99,7 +233,7 @@ impl App {
                 if let Some(w) = self.store.wallets.iter().find(|w| w.id == id) {
                     let (address, chain) = (w.address.clone(), w.chain.clone());
                     self.store.set_active_wallet(Some(address), chain);
-                    return self.save_store();
+                    return Task::batch([self.save_store(), self.sol_refresh(true)]);
                 }
             }
             W::TogglePublic(id) => {

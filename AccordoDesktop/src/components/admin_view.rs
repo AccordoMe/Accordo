@@ -82,6 +82,84 @@ fn ts(v: &Value) -> i64 {
     v.get("created_at").and_then(Value::as_str).and_then(crate::components::chat::display::local).map(|t| t.timestamp()).unwrap_or(0)
 }
 
+/// Overview → Activity: people active lately, by app, version, install and country (the sign-in
+/// sessions — GET /api/admin/activity). A bar per line, against the period's people.
+fn activity<'a>(st: &'a State) -> El<'a> {
+    let days = st.activity_days;
+    let mut periods = row![].spacing(6);
+    for d in [7u32, 30, 90] {
+        periods = periods.push(button(text(format!("{d} days")).size(12)).padding([4, 10]).style(chip(d == days)).on_press(m(AdminMsg::ActivityDays(d))));
+    }
+    let head = row![text("Activity").size(15).font(MEDIUM).color(Color::WHITE), space().width(Fill), periods].align_y(Alignment::Center);
+    let a = match &st.activity {
+        Some(Ok(a)) => a,
+        Some(Err(e)) => return card(column![head, text(format!("Couldn't load: {e}")).size(12).color(DANGER_TEXT)].spacing(12)),
+        None => return card(column![head, text("Loading…").size(12).color(TEXT_SECONDARY)].spacing(12)),
+    };
+    let total = a.people.max(1) as f32;
+    let list = |title: &'a str, items: &'a [crate::api::admin::Count], label: fn(&str) -> String| -> El<'a> {
+        let mut col = column![text(title).size(11).font(BOLD).color(FAINT)].spacing(8);
+        if items.is_empty() {
+            col = col.push(text("—").size(12).color(FAINT));
+        }
+        for c in items.iter().take(8) {
+            let share = (c.people as f32 / total).clamp(0.0, 1.0);
+            col = col.push(
+                column![
+                    row![text(label(&c.name)).size(12.5).color(TEXT_BODY), space().width(Fill), text(c.people.to_string()).size(12.5).font(SEMIBOLD).color(Color::WHITE)],
+                    iced::widget::progress_bar(0.0..=1.0, share).girth(3).style(|_| iced::widget::progress_bar::Style {
+                        background: rgba(0xffffff, 0.06).into(),
+                        bar: INDIGO.into(),
+                        border: iced::Border { radius: 2.0.into(), ..Default::default() },
+                    }),
+                ]
+                .spacing(4),
+            );
+        }
+        container(col).width(Fill).into()
+    };
+    let app = |n: &str| match n {
+        "desktop" => "Desktop app".to_string(),
+        "android" => "Android".into(),
+        "web" => "Web".into(),
+        "api" => "API key".into(),
+        _ => "Not known yet".into(),
+    };
+    let same = |n: &str| n.to_string();
+    let country = |n: &str| match n {
+        "other" => "Other (fewer than 3 each)".to_string(),
+        "unknown" => "Not shared".into(),
+        code => code.to_string(),
+    };
+    // The desktop app's Linux ("ubuntu 24.04"); the web's system from the browser ("windows").
+    let system = |n: &str| match n {
+        "other" => "Other (fewer than 3 each)".to_string(),
+        "unknown" => "Not shared".into(),
+        "windows" => "Windows".into(),
+        "macos" => "macOS".into(),
+        "linux" => "Linux".into(),
+        "android" => "Android".into(),
+        "ios" => "iOS".into(),
+        "chromeos" => "ChromeOS".into(),
+        name => name.to_string(),
+    };
+    let display = |n: &str| match n {
+        "wayland" => "Wayland".to_string(),
+        "x11" => "X11".into(),
+        "unknown" => "Not shared".into(),
+        name => name.to_string(),
+    };
+    card(
+        column![
+            head,
+            text(format!("{} {} active in the last {} days", a.people, if a.people == 1 { "person" } else { "people" }, a.days)).size(13).color(TEXT_SECONDARY),
+            row![list("APPS", &a.clients, app), list("VERSIONS", &a.versions, same), list("DESKTOP INSTALLED AS", &a.installs, same), list("COUNTRIES", &a.countries, country)].spacing(28),
+            row![list("SYSTEMS", &a.systems, system), list("DESKTOP ENVIRONMENTS", &a.desktops, system), list("DISPLAY", &a.displays, display), space().width(Fill)].spacing(28),
+        ]
+        .spacing(14),
+    )
+}
+
 fn overview<'a>(st: &'a State) -> El<'a> {
     let users: &[AdminUser] = st.users.as_ref().and_then(|r| r.as_ref().ok()).map(Vec::as_slice).unwrap_or(&[]);
     let invoices: &[Value] = st.invoices.as_ref().and_then(|r| r.as_ref().ok()).map(Vec::as_slice).unwrap_or(&[]);
@@ -106,6 +184,7 @@ fn overview<'a>(st: &'a State) -> El<'a> {
         card(column![text(title).size(15).font(MEDIUM).color(Color::WHITE), row![ring(vals[0], "24 hours", c), space().width(Fill), ring(vals[1], "7 days", c), space().width(Fill), ring(vals[2], "30 days", c)].padding([0, 30])].spacing(22))
     };
     let mut col = column![stats, row![rings("User Growth", [joined(1), joined(7), joined(30)], hex(0x5865f2)), rings("System Actions", [acts(1), acts(7), acts(30)], hex(0x57f287))].spacing(14)].spacing(14);
+    col = col.push(activity(st));
     if let Some(Ok(r)) = &st.reg {
         let (open, c) = (r.enabled, if r.enabled { hex(0x57f287) } else { hex(0xed4245) });
         let limit = if r.max_users > 0 {

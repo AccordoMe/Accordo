@@ -50,6 +50,9 @@ pub enum AdminMsg {
     Search(String),
     Refresh,
     Users(R<Vec<AdminUser>>),
+    /// Overview → Activity: the counts, and a period picked (days).
+    Activity(R<api::Activity>),
+    ActivityDays(u32),
     Invoices(R<Vec<Value>>),
     Cheques(R<Vec<Value>>),
     Online(R<Value>),
@@ -257,6 +260,9 @@ pub struct State {
     pub tab: AdminTab,
     pub search: String,
     pub users: Option<R<Vec<AdminUser>>>,
+    /// Overview → Activity, for the last `activity_days`.
+    pub activity: Option<R<api::Activity>>,
+    pub activity_days: u32,
     pub invoices: Option<R<Vec<Value>>>,
     pub cheques: Option<R<Vec<Value>>>,
     pub online: HashSet<i64>,
@@ -302,6 +308,8 @@ impl Default for State {
             cheques: None,
             online: HashSet::new(),
             reg: None,
+            activity: None,
+            activity_days: 7,
             reg_form: RegForm::default(),
             defaults: None,
             def_form: Default::default(),
@@ -353,6 +361,7 @@ impl State {
                 Task::perform(api::list_cheques(a.clone()), |r| m(AdminMsg::Cheques(r.map_err(e)))),
                 Task::perform(api::get_online_users(a.clone()), |r| m(AdminMsg::Online(r.map_err(e)))),
                 Task::perform(api::get_registration_limits(a.clone()), |r| m(AdminMsg::Reg(r.map_err(e)))),
+                Task::perform(api::activity(a.clone(), self.activity_days), |r| m(AdminMsg::Activity(r.map_err(e)))),
                 self.load_reports_counts(&a),
             ]),
             AdminTab::Invoices => Task::perform(api::list_invoices(a), |r| m(AdminMsg::Invoices(r.map_err(e)))),
@@ -456,6 +465,11 @@ pub fn update(st: &mut State, msg: AdminMsg, api: Option<Api>) -> (Task<Message>
                 }
             }
             st.users = Some(r);
+        }
+        AdminMsg::Activity(r) => st.activity = Some(r),
+        AdminMsg::ActivityDays(days) => {
+            st.activity_days = days;
+            return (Task::perform(api::activity(api.clone(), days), |r| m(AdminMsg::Activity(r.map_err(e)))), Note::None);
         }
         AdminMsg::Invoices(r) => st.invoices = Some(r),
         AdminMsg::Cheques(r) => st.cheques = Some(r),
